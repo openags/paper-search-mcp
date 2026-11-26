@@ -1,7 +1,9 @@
 import unittest
+from unittest import mock
+
 import requests
 
-from paper_search_mcp.academic_platforms.zenodo import ZenodoSearcher
+from paper_search_mcp.academic_platforms.zenodo import ZenodoSearcher, build_zenodo_query
 
 
 def check_api_accessible() -> bool:
@@ -79,3 +81,62 @@ class TestZenodoSearcher(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestZenodoQueryBuilding(unittest.TestCase):
+    def test_plain_text_requires_every_word(self):
+        self.assertEqual(
+            build_zenodo_query("capability URLs context cost"),
+            "+capability +URLs +context +cost",
+        )
+
+    def test_title_punctuation_is_escaped(self):
+        self.assertEqual(
+            build_zenodo_query("Return by Reference: Bounding Tool-Output Cost"),
+            "+Return +by +Reference +Bounding +Tool\\-Output +Cost",
+        )
+        self.assertEqual(build_zenodo_query("C++ templates"), "+C\\+\\+ +templates")
+
+    def test_trailing_question_mark_and_lone_dash_are_text(self):
+        self.assertEqual(build_zenodo_query("Is Attention All You Need?"),
+                         "+Is +Attention +All +You +Need")
+        self.assertEqual(build_zenodo_query("Ebola - a review"), "+Ebola +a +review")
+
+    def test_bare_doi_uses_doi_field(self):
+        for doi in ("10.5281/zenodo.24477585", "https://doi.org/10.5281/zenodo.24477585",
+                    "doi:10.5281/zenodo.24477585"):
+            self.assertEqual(build_zenodo_query(doi), 'doi:"10.5281/zenodo.24477585"')
+
+    def test_search_syntax_is_passed_through(self):
+        for query in ('title:"Return by Reference"', "creators.name:Lemenkov*",
+                      "deep AND learning", "+must -not", "machin*", "colour~",
+                      '"exact phrase"', "publication_date:[2020 TO 2021]"):
+            self.assertEqual(build_zenodo_query(query), query)
+
+    def test_blank_query(self):
+        self.assertEqual(build_zenodo_query("   "), "")
+
+
+class TestZenodoSearchParams(unittest.TestCase):
+    def _params(self, *args, **kwargs):
+        searcher = ZenodoSearcher()
+        response = mock.Mock()
+        response.json.return_value = {"hits": {"hits": []}}
+        with mock.patch.object(searcher.session, "get", return_value=response) as get:
+            searcher.search(*args, **kwargs)
+        return get.call_args.kwargs["params"]
+
+    def test_defaults_to_relevance_ranking(self):
+        params = self._params("machine learning")
+        self.assertEqual(params["sort"], "bestmatch")
+        self.assertEqual(params["q"], "+machine +learning")
+
+    def test_sort_can_be_overridden(self):
+        self.assertEqual(self._params("machine learning", sort="mostrecent")["sort"],
+                         "mostrecent")
+
+    def test_year_filter_wraps_translated_query(self):
+        self.assertEqual(
+            self._params("frozen soils", year=2021)["q"],
+            "(+frozen +soils) AND publication_date:[2021-01-01 TO 2021-12-31]",
+        )

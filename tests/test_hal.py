@@ -1,7 +1,8 @@
 import unittest
+from unittest import mock
 import requests
 
-from paper_search_mcp.academic_platforms.hal import HALSearcher
+from paper_search_mcp.academic_platforms.hal import HALSearcher, escape_plain_query
 
 
 def check_api_accessible() -> bool:
@@ -71,3 +72,31 @@ class TestHALSearcher(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestHALQueryEscaping(unittest.TestCase):
+    def test_title_punctuation_is_escaped(self):
+        self.assertEqual(
+            escape_plain_query("Scikit-learn: Machine Learning in Python"),
+            "Scikit\\-learn Machine Learning in Python",
+        )
+        self.assertEqual(
+            escape_plain_query("Deep-Eddies : Deep Learning for Eddy Detection"),
+            "Deep\\-Eddies Deep Learning for Eddy Detection",
+        )
+
+    def test_search_syntax_is_passed_through(self):
+        for query in ('title_t:"Scikit-learn"', "Title:Subtitle", "deep AND learning",
+                      '"a phrase"', "+must -not", "learn*", "year_i:[2020 TO 2021]"):
+            self.assertEqual(escape_plain_query(query), query)
+
+    def test_search_sends_escaped_query(self):
+        searcher = HALSearcher()
+        response = mock.Mock()
+        response.json.return_value = {"response": {"docs": []}}
+        with mock.patch.object(searcher.session, "get", return_value=response) as get:
+            searcher.search("Scikit-learn: Machine Learning", max_results=3, year=2011)
+        params = get.call_args.kwargs["params"]
+        self.assertEqual(params["q"], "Scikit\\-learn Machine Learning")
+        self.assertEqual(params["fq"], "publicationDateY_i:2011")
+        self.assertEqual(params["sort"], "score desc")

@@ -38,7 +38,9 @@ class PMCSearcher(PaperSource):
         Args:
             query: Search query string
             max_results: Maximum results to return
-            **kwargs: Additional parameters (e.g., from_date, to_date)
+            **kwargs: Additional parameters (e.g., from_date, to_date).
+                ``sort`` selects the E-utilities order: ``relevance``
+                (default) or e.g. ``pub_date`` for newest first.
 
         Returns:
             List[Paper]: List of found papers with metadata
@@ -51,6 +53,9 @@ class PMCSearcher(PaperSource):
                 'db': 'pmc',
                 'term': query,
                 'retmax': max_results,
+                # Without an explicit sort, PMC returns the newest matches
+                # first, so an exact title is buried under recent articles.
+                'sort': kwargs.get('sort') or 'relevance',
                 'retmode': 'xml',
                 'tool': 'paper-search-mcp',
                 'email': 'openags@example.com'

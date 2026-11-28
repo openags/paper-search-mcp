@@ -11,6 +11,7 @@ from typing import List, Optional, Dict, Any
 from datetime import datetime
 import requests
 import logging
+import re
 import time
 from urllib.parse import quote
 from ..paper import Paper
@@ -19,6 +20,41 @@ from ..config import get_env
 from .base import PaperSource
 
 logger = logging.getLogger(__name__)
+
+# Characters that Elasticsearch ``query_string`` treats as syntax.
+_SPECIAL_CHARS = re.compile(r'([+\-=&|><!(){}\[\]^"~*?:\\/])')
+# A query that already uses search syntax is passed through unchanged:
+# field:value, quoted phrases, boolean operators, required/excluded terms,
+# wildcards, fuzzy/proximity markers, or ranges.
+_ADVANCED_QUERY = re.compile(
+    r'[\w.]+:\S|"|\b(?:AND|OR|NOT)\b|(?:^|\s)[+-]\S'
+    r'|\w\*|\*\w|\w\?\w|\w~\d*(?:\s|$)|\[.+\bTO\b.+\]'
+)
+
+
+def escape_plain_query(query: str) -> str:
+    """Escape search syntax in a plain-text query.
+
+    DOAJ parses the query as Lucene syntax, so the colon in a title such
+    as "Title: Subtitle" turns the preceding word into a field name and the
+    search returns nothing. Plain text is escaped word by word; queries that
+    already use search syntax are returned unchanged.
+    """
+    query = query.strip()
+    if not query or _ADVANCED_QUERY.search(query):
+        return query
+    words = []
+    for word in query.split():
+        word = word.strip(".,;:!?()[]{}\"'")
+        if re.search(r"\w", word):  # skip a lone dash or other punctuation
+            words.append(_SPECIAL_CHARS.sub(r"\\\1", word))
+    return " ".join(words) or query
+
+
+def _quoted(value: Any) -> str:
+    """Quote a filter value so that spaces and syntax characters stay literal."""
+    text = str(value).replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{text}"'
 
 
 class DOAJSearcher(PaperSource):
@@ -55,7 +91,8 @@ class DOAJSearcher(PaperSource):
         """Search DOAJ for open access journal articles.
 
         Args:
-            query: Search query string (supports Lucene query syntax)
+            query: Search query string. Plain text is escaped, so titles
+                containing ":" work; Lucene query syntax is passed through.
             max_results: Maximum number of results (1-100, DOAJ default: 10)
             **kwargs: Additional parameters:
                 - year: Filter by publication year (e.g., 2023)
@@ -87,7 +124,6 @@ class DOAJSearcher(PaperSource):
             params = {
                 'page': page,
                 'pageSize': page_size,
-                'query': lucene_query
             }
 
             # Add sorting
@@ -96,8 +132,9 @@ class DOAJSearcher(PaperSource):
                 if 'sort_dir' in kwargs and kwargs['sort_dir'] in ('asc', 'desc'):
                     params['sort_dir'] = kwargs['sort_dir']
 
-            # Make request to DOAJ API
-            encoded_query = quote(query.strip() or "*", safe="")
+            # DOAJ reads the search only from the URL path; a ``query``
+            # parameter is ignored, so the filters must be part of the path.
+            encoded_query = quote(lucene_query, safe="")
             search_url = f"{self.BASE_URL}/search/articles/{encoded_query}"
             response = self.session.get(
                 search_url,
@@ -162,6 +199,7 @@ class DOAJSearcher(PaperSource):
         query_parts = []
 
         # Add base query
+        query = escape_plain_query(query or "")
         if query:
             # Search in title, abstract, keywords, fulltext
             query_parts.append(f"({query})")
@@ -173,34 +211,35 @@ class DOAJSearcher(PaperSource):
                 # Year range
                 year_range = year.split('-')
                 if len(year_range) == 2:
-                    query_parts.append(f"year:[{year_range[0]} TO {year_range[1]}]")
+                    start, end = (part.strip() for part in year_range)
+                    query_parts.append(f"bibjson.year:[{start} TO {end}]")
             else:
-                query_parts.append(f"year:{year}")
+                query_parts.append(f"bibjson.year:{_quoted(year)}")
 
         # Add journal filter
         if 'journal' in filters and filters['journal']:
             journal = filters['journal']
             # Try as ISSN first, then as title
             if len(journal) == 9 and '-' in journal:  # ISSN format: 1234-5678
-                query_parts.append(f"issn:{journal}")
+                query_parts.append(f"issn:{_quoted(journal)}")
             else:
-                query_parts.append(f"journal.title:{journal}")
+                query_parts.append(f"bibjson.journal.title:{_quoted(journal)}")
 
         # Add publisher filter
         if 'publisher' in filters and filters['publisher']:
-            query_parts.append(f"publisher:{filters['publisher']}")
+            query_parts.append(f"bibjson.journal.publisher:{_quoted(filters['publisher'])}")
 
         # Add country filter
         if 'country' in filters and filters['country']:
-            query_parts.append(f"country:{filters['country']}")
+            query_parts.append(f"bibjson.journal.country:{_quoted(filters['country'])}")
 
         # Add language filter
         if 'language' in filters and filters['language']:
-            query_parts.append(f"language:{filters['language']}")
+            query_parts.append(f"bibjson.journal.language:{_quoted(filters['language'])}")
 
         # Add subject filter
         if 'subject' in filters and filters['subject']:
-            query_parts.append(f"subject:{filters['subject']}")
+            query_parts.append(f"bibjson.subject.term:{_quoted(filters['subject'])}")
 
         # DOAJ only contains open access content, but we can still filter
         if 'open_access' in filters and filters['open_access'] is not None:

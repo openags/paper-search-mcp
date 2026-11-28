@@ -1,7 +1,10 @@
 import unittest
+from unittest import mock
+from urllib.parse import unquote
+
 import requests
 
-from paper_search_mcp.academic_platforms.doaj import DOAJSearcher
+from paper_search_mcp.academic_platforms.doaj import DOAJSearcher, escape_plain_query
 
 
 def check_api_accessible() -> bool:
@@ -51,10 +54,52 @@ class TestDOAJSearcher(unittest.TestCase):
             },
         )
 
-        self.assertIn("transformer", query)
-        self.assertIn("year:[2020 TO 2024]", query)
-        self.assertIn("issn:1234-5678", query)
-        self.assertIn("language:en", query)
+        self.assertEqual(
+            query,
+            '((transformer)) AND (bibjson.year:[2020 TO 2024]) AND (issn:"1234-5678")'
+            ' AND (bibjson.journal.language:"en")'
+            ' AND (bibjson.subject.term:"computer science")',
+        )
+
+    def test_build_lucene_query_journal_publisher_country(self):
+        query = self.searcher._build_lucene_query(
+            "",
+            {"year": 2015, "journal": "IEEE Access", "publisher": 'Say "Hi"',
+             "country": "BR"},
+        )
+        self.assertEqual(
+            query,
+            '(bibjson.year:"2015") AND (bibjson.journal.title:"IEEE Access")'
+            ' AND (bibjson.journal.publisher:"Say \\"Hi\\"")'
+            ' AND (bibjson.journal.country:"BR")',
+        )
+
+    def test_build_lucene_query_without_terms_matches_all(self):
+        self.assertEqual(self.searcher._build_lucene_query("", {}), "*:*")
+
+    def test_escape_plain_query(self):
+        self.assertEqual(
+            escape_plain_query("Telehealth for Healthcare: Evidence Map"),
+            "Telehealth for Healthcare Evidence Map",
+        )
+        self.assertEqual(escape_plain_query("Deep-Eddies : Detection?"),
+                         "Deep\\-Eddies Detection")
+        self.assertEqual(escape_plain_query("Title:Subtitle"), "Title:Subtitle")
+        for query in ('bibjson.title:"exact"', "deep AND learning", '"a phrase"',
+                      "+must -not", "learn*"):
+            self.assertEqual(escape_plain_query(query), query)
+
+    def test_search_sends_escaped_query_and_filters_in_path(self):
+        response = mock.Mock()
+        response.json.return_value = {"total": 0, "results": []}
+        with mock.patch.object(self.searcher.session, "get", return_value=response) as get:
+            self.searcher.search("Healthcare: Evidence", max_results=5, year=2015)
+        url = get.call_args.args[0]
+        self.assertEqual(
+            unquote(url.rsplit("/", 1)[1]),
+            '((Healthcare Evidence)) AND (bibjson.year:"2015")',
+        )
+        self.assertNotIn("query", get.call_args.kwargs["params"])
 
     def test_parse_doaj_item_minimal(self):
         item = {

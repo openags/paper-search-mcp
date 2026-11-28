@@ -1526,6 +1526,11 @@ async def search_base(query: str, max_results: int = 10) -> List[Dict]:
 async def search_zenodo(query: str, max_results: int = 10) -> List[Dict]:
     """Search academic papers from Zenodo open repository.
 
+    Results are ranked by relevance, and every word of a plain query must
+    match. A bare DOI is looked up directly. Zenodo search syntax is passed
+    through for precise queries, e.g. title:"exact title" or
+    creators.name:Surname.
+
     Args:
         query: Search query string (e.g., 'machine learning').
         max_results: Maximum number of papers to return (default: 10).

@@ -10,6 +10,7 @@ API docs: https://developers.zenodo.org/
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -20,6 +21,45 @@ from ..paper import Paper
 from .base import PaperSource
 
 logger = logging.getLogger(__name__)
+
+# Characters that Elasticsearch ``query_string`` treats as syntax.
+_ES_SPECIAL_CHARS = re.compile(r'([+\-=&|><!(){}\[\]^"~*?:\\/])')
+# A query that already uses search syntax is passed through unchanged:
+# field:value, quoted phrases, boolean operators, required/excluded terms,
+# wildcards, fuzzy/proximity markers, or ranges.
+_ADVANCED_QUERY = re.compile(
+    r'[\w.]+:\S|"|\b(?:AND|OR|NOT)\b|(?:^|\s)[+-]\S'
+    r'|\w\*|\*\w|\w\?\w|\w~\d*(?:\s|$)|\[.+\bTO\b.+\]'
+)
+
+_BARE_DOI = re.compile(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)?(10\.\d{4,9}/\S+)$", re.IGNORECASE)
+
+
+def build_zenodo_query(query: str) -> str:
+    """Translate a plain-text query into one that requires every word.
+
+    Zenodo matches *any* word of a plain query, so a precise title returns
+    millions of loosely related records. Plain text is therefore split into
+    words, query syntax characters are escaped (for example the colon in
+    "Title: Subtitle"), and each word is marked as required. A bare DOI is
+    looked up by its ``doi`` field. Queries that already use Elasticsearch
+    syntax are returned unchanged.
+    """
+    query = query.strip()
+    doi = _BARE_DOI.match(query)
+    if doi:
+        return f'doi:"{doi.group(1)}"'
+    if not query or _ADVANCED_QUERY.search(query):
+        return query
+    terms = []
+    for word in query.split():
+        word = word.strip(".,;:!?()[]{}\"'")
+        if not re.search(r"\w", word):
+            continue  # a lone dash or other punctuation, not a search term
+        word = _ES_SPECIAL_CHARS.sub(r"\\\1", word)
+        if word:
+            terms.append(f"+{word}")
+    return " ".join(terms) or query
 
 
 class ZenodoSearcher(PaperSource):
@@ -57,7 +97,10 @@ class ZenodoSearcher(PaperSource):
         """Search Zenodo records.
 
         Args:
-            query: Free-text or Elasticsearch query string.
+            query: Free text or an Elasticsearch query string. Every word of
+                free text must match; queries that already use search syntax
+                (``title:"..."``, ``AND``/``OR``, quotes, wildcards) are sent
+                unchanged.
             max_results: Maximum number of results (1–200; Zenodo page limit is 10k).
             **kwargs: Extra filters:
                 - ``type``: Record type, e.g. ``"publication"`` (default), ``"dataset"``,
@@ -65,16 +108,19 @@ class ZenodoSearcher(PaperSource):
                 - ``subtype``: Publication subtype, e.g. ``"article"``, ``"preprint"``.
                 - ``year``: Filter by publication year (e.g. ``2023``).
                 - ``access_right``: ``"open"``, ``"embargoed"``, ``"restricted"``, ``"closed"``.
+                - ``sort``: ``"bestmatch"`` (default), ``"mostrecent"``, or another
+                  Zenodo sort option.
 
         Returns:
             List of :class:`~paper_search_mcp.paper.Paper` objects.
         """
         max_results = max(1, min(max_results, 200))
 
+        q = build_zenodo_query(query)
         params: Dict[str, Any] = {
-            "q": query,
+            "q": q,
             "size": max_results,
-            "sort": "mostrecent",
+            "sort": kwargs.get("sort") or "bestmatch",
         }
 
         record_type = kwargs.get("type", "publication")
@@ -91,7 +137,8 @@ class ZenodoSearcher(PaperSource):
 
         year = kwargs.get("year")
         if year:
-            params["q"] = f"{query} AND publication_date:[{year}-01-01 TO {year}-12-31]"
+            date_filter = f"publication_date:[{year}-01-01 TO {year}-12-31]"
+            params["q"] = f"({q}) AND {date_filter}" if q else date_filter
 
         try:
             response = self.session.get(

@@ -21,6 +21,35 @@ from .base import PaperSource
 
 logger = logging.getLogger(__name__)
 
+# Characters that the Solr standard query parser treats as syntax.
+_SPECIAL_CHARS = re.compile(r'([+\-=&|><!(){}\[\]^"~*?:\\/])')
+# A query that already uses search syntax is passed through unchanged:
+# field:value, quoted phrases, boolean operators, required/excluded terms,
+# wildcards, fuzzy/proximity markers, or ranges.
+_ADVANCED_QUERY = re.compile(
+    r'[\w.]+:\S|"|\b(?:AND|OR|NOT)\b|(?:^|\s)[+-]\S'
+    r'|\w\*|\*\w|\w\?\w|\w~\d*(?:\s|$)|\[.+\bTO\b.+\]'
+)
+
+
+def escape_plain_query(query: str) -> str:
+    """Escape search syntax in a plain-text query.
+
+    HAL parses ``q`` with the Solr standard query parser, so the colon in a
+    title such as "Title: Subtitle" turns the preceding word into a field
+    name and the API rejects the request. Plain text is escaped word by
+    word; queries that already use search syntax are returned unchanged.
+    """
+    query = query.strip()
+    if not query or _ADVANCED_QUERY.search(query):
+        return query
+    words = []
+    for word in query.split():
+        word = word.strip(".,;:!?()[]{}\"'")
+        if re.search(r"\w", word):  # skip a lone dash or other punctuation
+            words.append(_SPECIAL_CHARS.sub(r"\\\1", word))
+    return " ".join(words) or query
+
 
 class HALSearcher(PaperSource):
     """Search HAL open archive via its public Solr-based API.
@@ -64,7 +93,9 @@ class HALSearcher(PaperSource):
         """Search HAL open archive.
 
         Args:
-            query: Free-text query (standard Solr query syntax supported).
+            query: Free-text query. Plain text is escaped, so titles
+                containing ":" work; Solr query syntax (e.g.
+                ``title_t:"exact title"``) is passed through.
             max_results: Number of results to return (max 10 000 per call).
             **kwargs: Optional filters:
                 - ``year`` (int): Filter by exact publication year.
@@ -93,7 +124,7 @@ class HALSearcher(PaperSource):
             fq_parts.append(f"domain_s:{domain}")
 
         params: Dict[str, Any] = {
-            "q": query,
+            "q": escape_plain_query(query),
             "fl": self._FIELDS,
             "rows": max_results,
             "wt": "json",

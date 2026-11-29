@@ -121,3 +121,55 @@ def test_auto_mode_returns_none_when_every_mirror_fails(tmp_path):
         with patch.object(fetcher, "_download_from_base", return_value=None) as attempt:
             assert fetcher.download_pdf("10.1000/x") is None
     assert attempt.call_count == len(FALLBACK_MIRRORS)
+
+
+def _blank_pdf_bytes():
+    import io
+
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=100, height=100)
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
+def test_readable_pdf_check_accepts_valid_and_rejects_corrupt():
+    from paper_search_mcp.academic_platforms.sci_hub import _is_readable_pdf
+
+    good = _blank_pdf_bytes()
+    assert _is_readable_pdf(good)
+    assert not _is_readable_pdf(b"<html>not a pdf</html>")
+    assert not _is_readable_pdf(b"%PDF-1.6\ngarbage with no structure")
+    assert not _is_readable_pdf(good[: len(good) // 2])
+
+
+def test_corrupt_pdf_is_discarded_and_not_saved(tmp_path):
+    fetcher = SciHubFetcher(base_url="https://sci-hub.ru", output_dir=str(tmp_path))
+    response = MagicMock(
+        status_code=200,
+        url="https://sci-hub.ru/x.pdf",
+        content=b"%PDF-1.6\ngarbage",
+        headers={"Content-Type": "application/pdf"},
+    )
+    with patch.object(fetcher, "_get_direct_url", return_value="https://sci-hub.ru/x.pdf"), patch.object(
+        fetcher.session, "get", return_value=response
+    ):
+        assert fetcher.download_pdf("10.1000/x") is None
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_valid_pdf_is_saved(tmp_path):
+    fetcher = SciHubFetcher(base_url="https://sci-hub.ru", output_dir=str(tmp_path))
+    response = MagicMock(
+        status_code=200,
+        url="https://sci-hub.ru/x.pdf",
+        content=_blank_pdf_bytes(),
+        headers={"Content-Type": "application/pdf"},
+    )
+    with patch.object(fetcher, "_get_direct_url", return_value="https://sci-hub.ru/x.pdf"), patch.object(
+        fetcher.session, "get", return_value=response
+    ):
+        result = fetcher.download_pdf("10.1000/x")
+    assert result and result.endswith(".pdf")

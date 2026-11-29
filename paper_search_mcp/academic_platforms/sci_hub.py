@@ -3,6 +3,7 @@
 Simple wrapper adapted from scihub.py for downloading PDFs via Sci-Hub.
 """
 import hashlib
+import io
 import logging
 import re
 from pathlib import Path
@@ -18,6 +19,49 @@ from .sci_hub_mirrors import MirrorResolver, default_resolver
 AUTO_MIRROR = "auto"
 #: Upper bound on mirrors tried per download in auto mode.
 MAX_MIRROR_ATTEMPTS = 5
+
+
+class _ErrorCollector(logging.Handler):
+    """Collect ERROR-level records (pypdf logs corruption instead of raising)."""
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.ERROR)
+        self.records: list = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
+def _is_readable_pdf(content: bytes, max_pages: int = 3) -> bool:
+    """Return True if ``content`` parses as a PDF whose leading pages decode.
+
+    Some mirrors occasionally serve files that carry a valid ``%PDF`` header
+    but have broken streams (blank pages, zlib errors). Rejecting them lets the
+    caller fail over to another mirror instead of saving an unusable file.
+    """
+    if not content.startswith(b"%PDF"):
+        return False
+
+    collector = _ErrorCollector()
+    pypdf_logger = logging.getLogger("pypdf")
+    pypdf_logger.addHandler(collector)
+    try:
+        from pypdf import PdfReader
+
+        reader = PdfReader(io.BytesIO(content))
+        if len(reader.pages) == 0:
+            return False
+        for page in reader.pages[:max_pages]:
+            contents = page.get_contents()
+            if contents is not None:
+                contents.get_data()
+            page.extract_text()
+        return not collector.records
+    except Exception as exc:
+        logging.debug("PDF readability check failed: %s", exc)
+        return False
+    finally:
+        pypdf_logger.removeHandler(collector)
 
 
 class SciHubFetcher:
@@ -99,6 +143,10 @@ class SciHubFetcher:
 
             if response.headers.get('Content-Type') != 'application/pdf':
                 logging.error("Response is not a PDF")
+                return None
+
+            if not _is_readable_pdf(response.content):
+                logging.error("Downloaded PDF is corrupt or unreadable; discarding")
                 return None
 
             # Generate filename and save

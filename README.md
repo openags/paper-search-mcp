@@ -244,10 +244,28 @@ SSRN integration remains compliance-first: it only attempts direct public PDF li
 Sci-Hub support can remain available as an optional connector for users who explicitly choose to enable it, but it should not be treated as the default or recommended full-text path.
 
 - `download_with_fallback` leaves Sci-Hub disabled by default. Pass `use_scihub=true` only when you explicitly choose to use it.
-- Availability is unstable and mirrors change frequently.
+- Availability is unstable and mirrors change frequently. To cope with that, the Sci-Hub mirror is **auto-discovered by default** (see below).
 - Legal and policy risks vary by jurisdiction.
 - README and tool descriptions should clearly state that users are responsible for enabling and using it.
 - Open-access and publisher-permitted sources should be tried first whenever possible.
+
+### Automatic mirror discovery
+
+Sci-Hub domains rotate often, so `download_scihub` and `download_with_fallback` default to `base_url="auto"` / `scihub_base_url="auto"`. This only affects *which mirror* is used once Sci-Hub has been enabled; it does not enable Sci-Hub.
+
+In auto mode the connector:
+
+1. Fetches a public mirror-list page (default: <https://sci-hub.shop/>) and extracts the advertised `https://sci-hub.<tld>` domains.
+2. Caches the list in memory (default 1 hour) and tries the mirror that worked last first.
+3. Fails over to the next mirror (up to 5 per download) until a PDF is retrieved.
+4. Falls back to a small built-in list (`sci-hub.se`, `.st`, `.ru`) if the list page is unreachable.
+
+Safeguards: only `https://` hosts matching `sci-hub.<tld>` are accepted from the list page, discovery errors never raise, and an explicit URL (for example `scihub_base_url="https://sci-hub.ru"`) is always used exactly as given and never replaced.
+
+| Environment variable | Default | Purpose |
+| --- | --- | --- |
+| `PAPER_SEARCH_MCP_SCIHUB_MIRROR_SOURCE` | `https://sci-hub.shop/` | Mirror-list page to read |
+| `PAPER_SEARCH_MCP_SCIHUB_MIRROR_TTL_SECONDS` | `3600` | Mirror-list cache lifetime |
 
 ---
 

@@ -12,13 +12,37 @@ from urllib.parse import urljoin
 import requests
 from bs4 import BeautifulSoup
 
+from .sci_hub_mirrors import MirrorResolver, default_resolver
+
+#: Pass this as ``base_url`` to discover working mirrors automatically.
+AUTO_MIRROR = "auto"
+#: Upper bound on mirrors tried per download in auto mode.
+MAX_MIRROR_ATTEMPTS = 5
+
 
 class SciHubFetcher:
     """Simple Sci-Hub PDF downloader."""
 
-    def __init__(self, base_url: str = "https://sci-hub.se", output_dir: str = "./downloads"):
-        """Initialize with Sci-Hub URL and output directory."""
-        self.base_url = base_url.rstrip("/")
+    def __init__(
+        self,
+        base_url: str = "https://sci-hub.se",
+        output_dir: str = "./downloads",
+        resolver: Optional[MirrorResolver] = None,
+    ):
+        """Initialize with Sci-Hub URL and output directory.
+
+        Args:
+            base_url: Mirror to use. Pass ``"auto"`` (or an empty string) to
+                discover mirrors automatically and fail over between them.
+                Any explicit URL is used as-is and never replaced.
+            output_dir: Directory the PDFs are saved to.
+            resolver: Mirror resolver override (mainly for tests).
+        """
+        base_url = (base_url or "").strip()
+        self.auto_mirror = not base_url or base_url.lower() == AUTO_MIRROR
+        self.resolver = resolver or default_resolver
+        # In auto mode the real base_url is chosen per attempt.
+        self.base_url = "" if self.auto_mirror else base_url.rstrip("/")
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.session = requests.Session()
@@ -44,6 +68,21 @@ class SciHubFetcher:
         if not identifier.strip():
             return None
 
+        if not self.auto_mirror:
+            return self._download_from_base(identifier)
+
+        for mirror in self.resolver.get_mirrors()[:MAX_MIRROR_ATTEMPTS]:
+            self.base_url = mirror
+            logging.info("Trying Sci-Hub mirror %s", mirror)
+            result = self._download_from_base(identifier)
+            if result:
+                self.resolver.mark_good(mirror)
+                return result
+        logging.error("All Sci-Hub mirrors failed for identifier: %s", identifier)
+        return None
+
+    def _download_from_base(self, identifier: str) -> Optional[str]:
+        """Download ``identifier`` using the currently selected ``base_url``."""
         try:
             # Get direct URL to PDF
             pdf_url = self._get_direct_url(identifier)

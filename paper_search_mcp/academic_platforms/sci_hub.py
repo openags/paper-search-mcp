@@ -3,6 +3,7 @@
 Simple wrapper adapted from scihub.py for downloading PDFs via Sci-Hub.
 """
 import hashlib
+import io
 import logging
 import re
 from pathlib import Path
@@ -12,13 +13,80 @@ from urllib.parse import urljoin
 import requests
 from bs4 import BeautifulSoup
 
+from .sci_hub_mirrors import MirrorResolver, default_resolver
+
+#: Pass this as ``base_url`` to discover working mirrors automatically.
+AUTO_MIRROR = "auto"
+#: Upper bound on mirrors tried per download in auto mode.
+MAX_MIRROR_ATTEMPTS = 5
+
+
+class _ErrorCollector(logging.Handler):
+    """Collect ERROR-level records (pypdf logs corruption instead of raising)."""
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.ERROR)
+        self.records: list = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
+def _is_readable_pdf(content: bytes, max_pages: int = 3) -> bool:
+    """Return True if ``content`` parses as a PDF whose leading pages decode.
+
+    Some mirrors occasionally serve files that carry a valid ``%PDF`` header
+    but have broken streams (blank pages, zlib errors). Rejecting them lets the
+    caller fail over to another mirror instead of saving an unusable file.
+    """
+    if not content.startswith(b"%PDF"):
+        return False
+
+    collector = _ErrorCollector()
+    pypdf_logger = logging.getLogger("pypdf")
+    pypdf_logger.addHandler(collector)
+    try:
+        from pypdf import PdfReader
+
+        reader = PdfReader(io.BytesIO(content))
+        if len(reader.pages) == 0:
+            return False
+        for page in reader.pages[:max_pages]:
+            contents = page.get_contents()
+            if contents is not None:
+                contents.get_data()
+            page.extract_text()
+        return not collector.records
+    except Exception as exc:
+        logging.debug("PDF readability check failed: %s", exc)
+        return False
+    finally:
+        pypdf_logger.removeHandler(collector)
+
 
 class SciHubFetcher:
     """Simple Sci-Hub PDF downloader."""
 
-    def __init__(self, base_url: str = "https://sci-hub.se", output_dir: str = "./downloads"):
-        """Initialize with Sci-Hub URL and output directory."""
-        self.base_url = base_url.rstrip("/")
+    def __init__(
+        self,
+        base_url: str = "https://sci-hub.se",
+        output_dir: str = "./downloads",
+        resolver: Optional[MirrorResolver] = None,
+    ):
+        """Initialize with Sci-Hub URL and output directory.
+
+        Args:
+            base_url: Mirror to use. Pass ``"auto"`` (or an empty string) to
+                discover mirrors automatically and fail over between them.
+                Any explicit URL is used as-is and never replaced.
+            output_dir: Directory the PDFs are saved to.
+            resolver: Mirror resolver override (mainly for tests).
+        """
+        base_url = (base_url or "").strip()
+        self.auto_mirror = not base_url or base_url.lower() == AUTO_MIRROR
+        self.resolver = resolver or default_resolver
+        # In auto mode the real base_url is chosen per attempt.
+        self.base_url = "" if self.auto_mirror else base_url.rstrip("/")
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.session = requests.Session()
@@ -44,6 +112,21 @@ class SciHubFetcher:
         if not identifier.strip():
             return None
 
+        if not self.auto_mirror:
+            return self._download_from_base(identifier)
+
+        for mirror in self.resolver.get_mirrors()[:MAX_MIRROR_ATTEMPTS]:
+            self.base_url = mirror
+            logging.info("Trying Sci-Hub mirror %s", mirror)
+            result = self._download_from_base(identifier)
+            if result:
+                self.resolver.mark_good(mirror)
+                return result
+        logging.error("All Sci-Hub mirrors failed for identifier: %s", identifier)
+        return None
+
+    def _download_from_base(self, identifier: str) -> Optional[str]:
+        """Download ``identifier`` using the currently selected ``base_url``."""
         try:
             # Get direct URL to PDF
             pdf_url = self._get_direct_url(identifier)
@@ -60,6 +143,10 @@ class SciHubFetcher:
 
             if response.headers.get('Content-Type') != 'application/pdf':
                 logging.error("Response is not a PDF")
+                return None
+
+            if not _is_readable_pdf(response.content):
+                logging.error("Downloaded PDF is corrupt or unreadable; discarding")
                 return None
 
             # Generate filename and save

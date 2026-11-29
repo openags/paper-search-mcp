@@ -1144,14 +1144,14 @@ async def download_crossref(paper_id: str, save_path: str = "./downloads") -> st
 async def download_scihub(
     identifier: str,
     save_path: str = "./downloads",
-    base_url: str = "https://sci-hub.se",
+    base_url: str = "auto",
 ) -> str:
     """Download paper PDF via Sci-Hub (optional fallback connector).
 
     Args:
         identifier: DOI, title, PMID, or paper URL.
         save_path: Directory to save the PDF.
-        base_url: Sci-Hub mirror URL.
+        base_url: Sci-Hub mirror URL, or "auto" (default) to discover a working\n            mirror automatically and fail over between mirrors.
     Returns:
         Downloaded PDF path on success; error message on failure.
     """
@@ -1170,7 +1170,7 @@ async def download_with_fallback(
     title: str = "",
     save_path: str = "./downloads",
     use_scihub: bool = False,
-    scihub_base_url: str = "https://sci-hub.se",
+    scihub_base_url: str = "auto",
 ) -> str:
     """Try source-native download, OA repositories, Unpaywall, then optional Sci-Hub.
 
@@ -1181,7 +1181,7 @@ async def download_with_fallback(
         title: Optional title used for repository/Sci-Hub fallback when DOI is unavailable.
         save_path: Directory to save downloaded files.
         use_scihub: Whether to fallback to Sci-Hub after OA attempts fail. Disabled by default.
-        scihub_base_url: Sci-Hub mirror URL for fallback.
+        scihub_base_url: Sci-Hub mirror URL for fallback, or "auto" (default) to\n            discover a working mirror automatically.
     Returns:
         Download path on success or explanatory error message.
     """

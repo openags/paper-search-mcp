@@ -33,7 +33,7 @@ classifiers = [
 dependencies = [
     "requests",
     "feedparser",
-    "fastmcp>=3.4.2,<4",
+    "fastmcp>=3.4.2,<3.4.9",
     "pypdf",
     "mcp[cli]>=1.27.2,<2",
     "beautifulsoup4>=4.12.0",

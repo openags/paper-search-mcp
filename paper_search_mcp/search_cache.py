@@ -102,7 +102,7 @@ def search_key(searcher, query, max_results, options):
     config["environment"] = {
         key: value for key, value in os.environ.items()
         if (key.startswith("PAPER_SEARCH_MCP_") and "SEARCH_CACHE" not in key)
-        or key in {"SEMANTIC_SCHOLAR_API_KEY", "OPENALEX_API_KEY", "OPENALEX_EMAIL",
+        or key in {"SEMANTIC_SCHOLAR_API_KEY", "OPENALEX_API_KEY", "OPENALEX_EMAIL", "CROSSREF_EMAIL",
                    "CORE_API_KEY", "UNPAYWALL_EMAIL", "DOAJ_API_KEY", "ZENODO_ACCESS_TOKEN",
                    "GOOGLE_SCHOLAR_PROXY_URL", "OPENAIRE_API_KEY", "CITESEERX_API_KEY", "IEEE_API_KEY"}
     }

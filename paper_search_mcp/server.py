@@ -1111,8 +1111,10 @@ async def get_crossref_paper_by_doi(doi: str) -> Dict:
     Args:
         doi: Digital Object Identifier (e.g., '10.1038/nature12373').
     Returns:
-        Paper metadata in dictionary format, or empty dict if not found.
-        
+        Paper metadata in dictionary format, or empty dict if CrossRef has no
+        record for the DOI (HTTP 404). A rate limit or server error is raised
+        as a tool error, never returned as an empty dict.
+
     Example:
         get_crossref_paper_by_doi("10.1038/nature12373")
     """

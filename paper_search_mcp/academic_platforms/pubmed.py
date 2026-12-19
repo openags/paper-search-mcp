@@ -4,8 +4,21 @@ import requests
 from xml.etree import ElementTree as ET
 from datetime import datetime
 from ..paper import Paper
-from ..utils import extract_doi
 from .base import PaperSource
+
+
+def _article_doi(article: ET.Element) -> str:
+    # Abstracts and nested reference lists can identify other works.
+    for path in (
+        'MedlineCitation/Article/ELocationID[@EIdType="doi"]',
+        'PubmedData/ArticleIdList/ArticleId[@IdType="doi"]',
+    ):
+        for element in article.findall(path):
+            value = (element.text or "").strip()
+            if value and element.get("ValidYN", "Y") == "Y":
+                return value
+    return ""
+
 
 class PubMedSearcher(PaperSource):
     """Searcher for PubMed papers"""
@@ -76,11 +89,6 @@ class PubMedSearcher(PaperSource):
                 year_elem = article.find('.//PubDate/Year')
                 pub_date = year_elem.text if year_elem is not None else None
                 published = datetime.strptime(pub_date, '%Y') if pub_date else None
-                doi_elem = article.find('.//ELocationID[@EIdType="doi"]')
-                doi = doi_elem.text if doi_elem is not None else ''
-
-                if not doi and abstract:
-                    doi = extract_doi(abstract)
 
                 papers.append(Paper(
                     paper_id=pmid,
@@ -94,7 +102,7 @@ class PubMedSearcher(PaperSource):
                     source='pubmed',
                     categories=[],
                     keywords=[],
-                    doi=doi
+                    doi=_article_doi(article)
                 ))
             except Exception:
                 continue

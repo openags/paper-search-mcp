@@ -2,8 +2,10 @@ from datetime import datetime
 from unittest.mock import Mock
 
 import pytest
+import requests
 
 from paper_search_mcp.academic_platforms.biorxiv import BioRxivSearcher
+from paper_search_mcp.academic_platforms.medrxiv import MedRxivSearcher
 
 
 def _mock_response(collection):
@@ -129,6 +131,31 @@ def test_search_without_a_total_stops_at_a_short_page(searcher):
 
     assert len(searcher.search("", max_results=100)) == 45
     assert searcher.session.get.call_count == 2
+
+
+def test_medrxiv_search_pages_past_the_first_page():
+    searcher = MedRxivSearcher()
+    searcher.session.get = _paged_get(200)
+
+    papers = searcher.search("", max_results=100)
+
+    assert [p.doi for p in papers] == [f"10.1101/{i}" for i in range(100)]
+    assert searcher.session.get.call_count == 4
+
+
+def test_medrxiv_search_keeps_earlier_pages_when_a_later_one_fails():
+    searcher = MedRxivSearcher()
+    pages = _paged_get(200)
+
+    def get(url, **kwargs):
+        if searcher.session.get.call_count > 1:
+            raise requests.exceptions.ConnectionError("offline")
+        return pages(url)
+
+    searcher.session.get = Mock(side_effect=get)
+
+    assert len(searcher.search("", max_results=100)) == 30
+    assert searcher.session.get.call_count == 1 + searcher.max_retries
 
 
 def test_reversed_date_range_is_rejected(searcher):

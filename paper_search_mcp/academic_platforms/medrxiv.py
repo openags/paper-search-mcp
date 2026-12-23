@@ -5,6 +5,7 @@ import os
 from datetime import datetime, timedelta
 from ..paper import Paper
 from .base import PaperSource
+from .biorxiv import next_cursor
 from pypdf import PdfReader
 
 logger = logging.getLogger(__name__)
@@ -41,7 +42,7 @@ class MedRxivSearcher(PaperSource):
         
         papers = []
         cursor = 0
-        while len(papers) < max_results:
+        while cursor is not None and len(papers) < max_results:
             url = f"{self.BASE_URL}/{start_date}/{end_date}/{cursor}"
             if category:
                 url += f"?category={category}"
@@ -72,19 +73,15 @@ class MedRxivSearcher(PaperSource):
                             ))
                         except Exception as e:
                             logger.warning("Error parsing medRxiv entry: %s", e)
-                    if len(collection) < 100:
-                        break  # No more results
-                    cursor += 100
+                    cursor = next_cursor(data, cursor)
                     break  # Exit retry loop on success
                 except requests.exceptions.RequestException as e:
                     tries += 1
                     if tries == self.max_retries:
                         logger.error("Failed to connect to medRxiv API after %s attempts: %s", self.max_retries, e)
+                        cursor = None
                         break
                     logger.warning("Attempt %s failed, retrying...", tries)
-            else:
-                continue
-            break
 
         return papers[:max_results]
 

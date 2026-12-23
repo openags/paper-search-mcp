@@ -94,6 +94,43 @@ def test_zero_results_does_not_call_api(searcher):
     searcher.session.get.assert_not_called()
 
 
+def _paged_get(total, page_size=30, report_total=True):
+    def get(url, **kwargs):
+        cursor = int(url.split("?")[0].removesuffix("/json").rsplit("/", 1)[1])
+        items = [
+            _paper_item(f"10.1101/{i}")
+            for i in range(cursor, min(cursor + page_size, total))
+        ]
+        response = _mock_response(items)
+        if report_total and items:
+            response.json.return_value["messages"] = [{"total": str(total)}]
+        return response
+
+    return Mock(side_effect=get)
+
+
+@pytest.mark.parametrize(
+    "total, max_results, expected, requests_made",
+    [(200, 100, 100, 4), (60, 100, 60, 2), (65, 100, 65, 3), (0, 10, 0, 1)],
+)
+def test_search_pages_until_enough_or_exhausted(
+    searcher, total, max_results, expected, requests_made
+):
+    searcher.session.get = _paged_get(total)
+
+    papers = searcher.search("", max_results=max_results)
+
+    assert [p.doi for p in papers] == [f"10.1101/{i}" for i in range(expected)]
+    assert searcher.session.get.call_count == requests_made
+
+
+def test_search_without_a_total_stops_at_a_short_page(searcher):
+    searcher.session.get = _paged_get(45, report_total=False)
+
+    assert len(searcher.search("", max_results=100)) == 45
+    assert searcher.session.get.call_count == 2
+
+
 def test_reversed_date_range_is_rejected(searcher):
     with pytest.raises(ValueError, match="start must not be after"):
         searcher.search("2024-02-01/2024-01-01")

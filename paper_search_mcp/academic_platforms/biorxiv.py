@@ -14,6 +14,18 @@ from .base import PaperSource
 logger = logging.getLogger(__name__)
 
 
+def next_cursor(data: dict, cursor: int) -> int | None:
+    """Cursor of the following /details page, or None after the last one."""
+    count = len(data.get("collection") or [])
+    total = (data.get("messages") or [{}])[0].get("total")  # a string
+    if total is None:
+        # Nothing to count against: only a full page (30) can have a successor.
+        more = count >= 30
+    else:
+        more = count > 0 and cursor + count < int(total)
+    return cursor + count if more else None
+
+
 class BioRxivSearcher(PaperSource):
     """Searcher for bioRxiv papers"""
 
@@ -141,7 +153,7 @@ class BioRxivSearcher(PaperSource):
 
         papers: list[Paper] = []
         cursor = 0
-        while len(papers) < max_results:
+        while cursor is not None and len(papers) < max_results:
             url = f"{self.BASE_URL}/{start}/{end}/{cursor}/json"
             if category:
                 url = f"{url}?{urlencode({'category': category})}"
@@ -150,14 +162,8 @@ class BioRxivSearcher(PaperSource):
             if not data:
                 break
 
-            collection = data.get("collection") or []
-            if not collection:
-                break
-
-            papers.extend(self._parse_papers(collection))
-            if len(collection) < 100:
-                break
-            cursor += 100
+            papers.extend(self._parse_papers(data.get("collection") or []))
+            cursor = next_cursor(data, cursor)
 
         return papers[:max_results]
 

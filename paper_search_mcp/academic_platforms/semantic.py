@@ -8,7 +8,6 @@ from bs4 import BeautifulSoup
 import time
 import random
 from ..paper import Paper
-from ..utils import extract_doi
 from .base import PaperSource
 import logging
 from pypdf import PdfReader
@@ -117,13 +116,8 @@ class SemanticSearcher(PaperSource):
                         open_access_pdf["disclaimer"]
                     )
 
-            # Safely get DOI
-            doi = ""
-            if item.get("externalIds") and item["externalIds"].get("DOI"):
-                doi = item["externalIds"]["DOI"]
-
-            if not doi and item.get("abstract"):
-                doi = extract_doi(item["abstract"])
+            # A DOI in the abstract can refer to a cited paper or dataset.
+            doi = (item.get("externalIds") or {}).get("DOI") or ""
 
             # Safely get categories
             categories = item.get("fieldsOfStudy", [])

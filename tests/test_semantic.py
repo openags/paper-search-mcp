@@ -19,6 +19,35 @@ def check_semantic_accessible():
         return False
 
 
+class TestSemanticIdentifiers(unittest.TestCase):
+    def test_cited_doi_does_not_merge_distinct_papers(self):
+        from paper_search_mcp.server import _dedupe_papers
+
+        searcher = SemanticSearcher()
+        papers = []
+        for title in ("First paper", "Second paper"):
+            paper = searcher._parse_paper({
+                "paperId": title,
+                "title": title,
+                "authors": [],
+                "externalIds": {},
+                "abstract": "We reuse dataset 10.1234/shared.",
+            })
+            papers.append(paper.to_dict())
+        self.assertEqual(len(_dedupe_papers(papers)), 2)
+        self.assertEqual([p["doi"] for p in papers], ["", ""])
+
+    def test_uses_structured_doi(self):
+        paper = SemanticSearcher()._parse_paper({
+            "paperId": "a",
+            "title": "First paper",
+            "authors": [],
+            "externalIds": {"DOI": "10.1234/paper"},
+            "abstract": "We reuse dataset 10.1234/shared.",
+        })
+        self.assertEqual(paper.doi, "10.1234/paper")
+
+
 class TestSemanticSearcher(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

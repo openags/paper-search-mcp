@@ -1,4 +1,7 @@
 # tests/test_arxiv.py
+import os
+from pathlib import Path
+import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
@@ -159,6 +162,67 @@ class TestArxivRateLimiting(unittest.TestCase):
 
         self.assertEqual(results, [[], []])
         self.assertEqual(maximum_active_requests, 1)
+
+
+class TestArxivSavePathContainment(unittest.TestCase):
+    def test_allows_root_and_subdirectory_including_legacy_ids(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "downloads"
+            root.mkdir()
+            with patch.dict(os.environ, {"PAPER_SEARCH_MCP_DOWNLOAD_ROOT": str(root)}):
+                direct = Path(ArxivSearcher._pdf_path("2401.12345v1", str(root)))
+                self.assertEqual(direct, root.resolve() / "2401.12345v1.pdf")
+
+                nested = Path(ArxivSearcher._pdf_path("hep-th/9901001v1", str(root / "sub")))
+                self.assertEqual(nested, root.resolve() / "sub" / "hep-th" / "9901001v1.pdf")
+
+    def test_rejects_absolute_and_relative_escape(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "downloads"
+            outside = Path(tmp) / "outside"
+            root.mkdir()
+            outside.mkdir()
+            with patch.dict(os.environ, {"PAPER_SEARCH_MCP_DOWNLOAD_ROOT": str(root)}):
+                with self.assertRaisesRegex(ValueError, "PAPER_SEARCH_MCP_DOWNLOAD_ROOT"):
+                    ArxivSearcher._pdf_path("2401.12345", str(outside))
+                with self.assertRaisesRegex(ValueError, "PAPER_SEARCH_MCP_DOWNLOAD_ROOT"):
+                    ArxivSearcher._pdf_path("2401.12345", str(root / ".." / "outside"))
+                with self.assertRaisesRegex(ValueError, "non-empty"):
+                    ArxivSearcher._pdf_path("2401.12345", "   ")
+                with self.assertRaisesRegex(ValueError, "non-empty"):
+                    ArxivSearcher._pdf_path("2401.12345", f"{root}\x00bad")
+
+    def test_download_and_read_reject_outside_save_path_before_network(self):
+        searcher = ArxivSearcher()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "downloads"
+            outside = Path(tmp) / "outside"
+            root.mkdir()
+            outside.mkdir()
+            with (
+                patch.dict(os.environ, {"PAPER_SEARCH_MCP_DOWNLOAD_ROOT": str(root)}),
+                patch("paper_search_mcp.academic_platforms.arxiv.requests.get") as req_get,
+            ):
+                with self.assertRaises(ValueError):
+                    searcher.download_pdf("2401.12345", str(outside))
+                with self.assertRaises(ValueError):
+                    searcher.read_paper("2401.12345", str(outside))
+                req_get.assert_not_called()
+
+    def test_rejects_symlink_component_inside_download_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "downloads"
+            target_dir = Path(tmp) / "outside"
+            root.mkdir()
+            target_dir.mkdir()
+            link = root / "escape"
+            try:
+                os.symlink(target_dir, link, target_is_directory=True)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"symlink creation unavailable: {exc}")
+            with patch.dict(os.environ, {"PAPER_SEARCH_MCP_DOWNLOAD_ROOT": str(root)}):
+                with self.assertRaises(ValueError):
+                    ArxivSearcher._pdf_path("2401.12345", str(link))
 
 
 class TestArxivSearcher(unittest.TestCase):

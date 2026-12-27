@@ -1,7 +1,9 @@
 # paper_search_mcp/sources/arxiv.py
 import logging
 import os
+from pathlib import Path
 import re
+import stat
 import time
 import tempfile
 from datetime import datetime
@@ -13,6 +15,7 @@ import feedparser
 import requests
 from pypdf import PdfReader
 
+from ..config import get_env
 from ..paper import Paper
 from ..utils import extract_doi
 from .base import PaperSource
@@ -46,13 +49,76 @@ class ArxivSearcher(PaperSource):
     )
     MAX_PDF_BYTES = 100 * 1024 * 1024
 
+    @staticmethod
+    def _download_root() -> Path:
+        configured = get_env("DOWNLOAD_ROOT", "./downloads") or "./downloads"
+        return Path(configured).expanduser().resolve(strict=False)
+
+    @staticmethod
+    def _is_link_or_reparse(path: Path) -> bool:
+        try:
+            st = path.lstat()
+        except FileNotFoundError:
+            return False
+        attributes = getattr(st, "st_file_attributes", 0)
+        reparse_point = attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+        return (
+            stat.S_ISLNK(st.st_mode)
+            or bool(reparse_point)
+            or getattr(path, "is_junction", lambda: False)()
+        )
+
     @classmethod
     def _pdf_path(cls, paper_id, save_path):
         if (not isinstance(paper_id, str) or len(paper_id) > 128
                 or not cls._PAPER_ID_RE.fullmatch(paper_id)):
             raise ValueError("Expected a bare arXiv paper ID, optionally with a version")
+        if not isinstance(save_path, (str, os.PathLike)):
+            raise ValueError("save_path must be a directory path inside the download root")
+        raw_save = os.fspath(save_path)
+        if not isinstance(raw_save, str) or not raw_save.strip() or "\x00" in raw_save:
+            raise ValueError("save_path must be a non-empty directory path inside the download root")
+
+        root = cls._download_root()
+        raw_dir = Path(raw_save).expanduser()
+        target_dir = raw_dir.resolve(strict=False)
+        if not target_dir.is_relative_to(root):
+            raise ValueError(
+                "save_path must be inside PAPER_SEARCH_MCP_DOWNLOAD_ROOT (default ./downloads)"
+            )
+
+        # Reject symlink/junction components between root and the destination PDF.
+        rel_dir = target_dir.relative_to(root)
+        # Also guard the caller-supplied path itself before symlink resolution if relative/inside root.
+        lexical_dir = raw_dir if raw_dir.is_absolute() else (Path.cwd() / raw_dir)
+        lexical_norm = Path(os.path.normpath(os.fspath(lexical_dir)))
+        if lexical_norm.is_relative_to(root):
+            current = root
+            for part in lexical_norm.relative_to(root).parts:
+                current = current / part
+                if cls._is_link_or_reparse(current):
+                    raise ValueError("Symlinks and junctions are not allowed in save_path")
+
+        current = root
+        for part in rel_dir.parts:
+            current = current / part
+            if cls._is_link_or_reparse(current):
+                raise ValueError("Symlinks and junctions are not allowed in save_path")
+
         # Legacy category/number IDs retain their historical subdirectory path.
-        return os.path.join(os.fspath(save_path), *paper_id.split("/")) + ".pdf"
+        paper_parts = paper_id.split("/")
+        for part in paper_parts[:-1]:
+            current = current / part
+            if cls._is_link_or_reparse(current):
+                raise ValueError("Symlinks and junctions are not allowed in PDF paths")
+        candidate = current / (paper_parts[-1] + ".pdf")
+        if cls._is_link_or_reparse(candidate):
+            raise ValueError("Symlinks and junctions are not allowed in PDF paths")
+        if not candidate.resolve(strict=False).is_relative_to(root):
+            raise ValueError(
+                "PDF path escapes PAPER_SEARCH_MCP_DOWNLOAD_ROOT (default ./downloads)"
+            )
+        return os.fspath(candidate)
 
     def __init__(self):
         self.session = requests.Session()

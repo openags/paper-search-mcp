@@ -95,12 +95,13 @@ class TestPaperSearchServer(unittest.TestCase):
 
         # 每次测试使用隔离目录，避免污染仓库或干扰其他下载测试。
         with tempfile.TemporaryDirectory() as save_path:
-            for paper in search_results:
-                paper_id = paper['paper_id']
-                result = asyncio.run(server.download_arxiv(paper_id, save_path))
-                self.assertIsInstance(result, str, f"Result for {paper_id} should be a file path")
-                self.assertTrue(result.endswith(".pdf"), f"Result for {paper_id} should be a PDF file path")
-                self.assertTrue(os.path.exists(result), f"PDF file for {paper_id} should exist on disk")
+            with patch.dict(os.environ, {"PAPER_SEARCH_MCP_DOWNLOAD_ROOT": save_path}):
+                for paper in search_results:
+                    paper_id = paper['paper_id']
+                    result = asyncio.run(server.download_arxiv(paper_id, save_path))
+                    self.assertIsInstance(result, str, f"Result for {paper_id} should be a file path")
+                    self.assertTrue(result.endswith(".pdf"), f"Result for {paper_id} should be a PDF file path")
+                    self.assertTrue(os.path.exists(result), f"PDF file for {paper_id} should exist on disk")
 
 if __name__ == "__main__":
     unittest.main()

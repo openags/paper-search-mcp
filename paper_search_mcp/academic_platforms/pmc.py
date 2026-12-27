@@ -7,7 +7,7 @@ import logging
 import os
 from pathlib import Path
 from ..paper import Paper
-from ..utils import extract_doi
+from ..utils import extract_doi, sanitize_log_value
 from .base import PaperSource
 from pypdf import PdfReader
 
@@ -63,7 +63,7 @@ class PMCSearcher(PaperSource):
             # Get PMC IDs
             pmcids = [id_elem.text for id_elem in search_root.findall('.//Id') if id_elem.text]
             if not pmcids:
-                logger.info(f"No PMC results found for query: {query}")
+                logger.info("No PMC results found for query: %s", sanitize_log_value(query))
                 return papers
 
             # Step 2: Fetch compact summaries (more stable than full-text efetch)
@@ -363,7 +363,7 @@ class PMCSearcher(PaperSource):
                 text = '\n'.join(text_parts)
 
             if not text or len(text.strip()) < 100:
-                logger.warning(f"Extracted text from {paper_id} is too short")
+                logger.warning("Extracted text from %s is too short", sanitize_log_value(paper_id))
                 return f"Text extraction from PMC article {paper_id} produced minimal content."
 
             return text

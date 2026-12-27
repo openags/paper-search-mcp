@@ -3,12 +3,14 @@ from datetime import datetime
 import requests
 from bs4 import BeautifulSoup
 import random
+from ..path_safety import resolve_pdf_output_path
 from ..paper import Paper
 from ..utils import extract_doi
 from .base import PaperSource
 import logging
 from pypdf import PdfReader
 import os
+import re
 
 logger = logging.getLogger(__name__)
 
@@ -208,17 +210,20 @@ class IACRSearcher(PaperSource):
         Returns:
             str: Path to downloaded file or error message
         """
+        if not isinstance(paper_id, str) or not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9-]+", paper_id):
+            raise ValueError("Expected an IACR paper ID like '2025/1014'")
+        filename = f"iacr_{paper_id.replace('/', '_')}.pdf"
+        output_path = resolve_pdf_output_path(save_path, filename)
         try:
             pdf_url = f"{self.IACR_BASE_URL}/{paper_id}.pdf"
 
             response = self.session.get(pdf_url)
 
             if response.status_code == 200:
-                filename = f"{save_path}/iacr_{paper_id.replace('/', '_')}.pdf"
-                os.makedirs(save_path, exist_ok=True)
-                with open(filename, "wb") as f:
+                output_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(output_path, "wb") as f:
                     f.write(response.content)
-                return filename
+                return str(output_path)
             else:
                 return f"Failed to download PDF: HTTP {response.status_code}"
 
@@ -237,6 +242,10 @@ class IACRSearcher(PaperSource):
         Returns:
             str: Extracted text from the PDF or error message
         """
+        if not isinstance(paper_id, str) or not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9-]+", paper_id):
+            raise ValueError("Expected an IACR paper ID like '2025/1014'")
+        filename = f"iacr_{paper_id.replace('/', '_')}.pdf"
+        pdf_path = str(resolve_pdf_output_path(save_path, filename))
         try:
             # First get paper details to get the PDF URL
             paper = self.get_paper_details(paper_id)
@@ -248,11 +257,7 @@ class IACRSearcher(PaperSource):
             pdf_response.raise_for_status()
 
             # Create download directory if it doesn't exist
-            os.makedirs(save_path, exist_ok=True)
-
-            # Save the PDF
-            filename = f"iacr_{paper_id.replace('/', '_')}.pdf"
-            pdf_path = os.path.join(save_path, filename)
+            os.makedirs(os.path.dirname(pdf_path), exist_ok=True)
 
             with open(pdf_path, "wb") as f:
                 f.write(pdf_response.content)

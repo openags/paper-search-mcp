@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional
 import requests
 
 from ..config import get_env
+from ..path_safety import resolve_pdf_output_path
 from ..paper import Paper
 from .base import PaperSource
 
@@ -128,6 +129,9 @@ class ZenodoSearcher(PaperSource):
         if not record_id:
             return f"Could not determine Zenodo record ID from: {paper_id}"
 
+        safe_name = re.sub(r"[^a-zA-Z0-9._-]+", "_", record_id) or record_id
+        output_file = resolve_pdf_output_path(save_path, f"zenodo_{safe_name}.pdf")
+
         try:
             response = self.session.get(
                 f"{self.BASE_URL}/records/{record_id}", timeout=20
@@ -144,9 +148,8 @@ class ZenodoSearcher(PaperSource):
                 "The record may be embargoed or restricted."
             )
 
-        os.makedirs(save_path, exist_ok=True)
-        safe_name = re.sub(r"[^a-zA-Z0-9._-]+", "_", record_id) or record_id
-        output_path = os.path.join(save_path, f"zenodo_{safe_name}.pdf")
+        output_file.parent.mkdir(parents=True, exist_ok=True)
+        output_path = str(output_file)
 
         try:
             dl_response = self.session.get(pdf_url, stream=True, timeout=60)

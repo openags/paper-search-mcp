@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 import os
 import requests
 from paper_search_mcp.academic_platforms.iacr import IACRSearcher
@@ -68,7 +69,8 @@ class TestIACRSearcher(unittest.TestCase):
             paper_id = "2009/101"  # A well-known paper
 
             print(f"\nTesting PDF download for paper {paper_id}")
-            result = self.searcher.download_pdf(paper_id, test_dir)
+            with patch.dict(os.environ, {"PAPER_SEARCH_MCP_DOWNLOAD_ROOT": test_dir}):
+                result = self.searcher.download_pdf(paper_id, test_dir)
 
             # Check that result is a string
             self.assertIsInstance(result, str)
@@ -121,7 +123,8 @@ class TestIACRSearcher(unittest.TestCase):
             paper_id = "2009/101"
 
             print(f"\nTesting read_paper for paper {paper_id}")
-            result = self.searcher.read_paper(paper_id, test_dir)
+            with patch.dict(os.environ, {"PAPER_SEARCH_MCP_DOWNLOAD_ROOT": test_dir}):
+                result = self.searcher.read_paper(paper_id, test_dir)
 
             # Check that result is a string
             self.assertIsInstance(result, str)

@@ -5,7 +5,7 @@ import logging
 from datetime import datetime
 from pathlib import Path
 from ..paper import Paper
-from ..utils import extract_doi
+from ..utils import extract_doi, sanitize_log_value
 from .base import PaperSource
 from pypdf import PdfReader
 
@@ -83,7 +83,11 @@ class EuropePMCSearcher(PaperSource):
                     logger.warning(f"Error parsing Europe PMC item: {e}")
                     continue
 
-            logger.info(f"Europe PMC search returned {len(papers)} papers for query: {query}")
+            logger.info(
+                "Europe PMC search returned %d papers for query: %s",
+                len(papers),
+                sanitize_log_value(query),
+            )
 
         except requests.RequestException as e:
             logger.error(f"Europe PMC search request error: {e}")
@@ -346,7 +350,11 @@ class EuropePMCSearcher(PaperSource):
             return None
 
         except requests.RequestException as e:
-            logger.warning(f"Failed to get Europe PMC paper details for {paper_id}: {e}")
+            logger.warning(
+                "Failed to get Europe PMC paper details for %s: %s",
+                sanitize_log_value(paper_id),
+                sanitize_log_value(e),
+            )
             return None
         except Exception as e:
             logger.warning(f"Error getting Europe PMC paper details: {e}")
@@ -379,7 +387,7 @@ class EuropePMCSearcher(PaperSource):
                 text = '\n'.join(text_parts)
 
             if not text or len(text.strip()) < 100:
-                logger.warning(f"Extracted text from {paper_id} is too short")
+                logger.warning("Extracted text from %s is too short", sanitize_log_value(paper_id))
                 return f"Text extraction from Europe PMC article {paper_id} produced minimal content."
 
             return text

@@ -481,6 +481,25 @@ class TestTitleSimilarity(unittest.TestCase):
     def test_empty_title_scores_zero(self):
         self.assertEqual(server._title_similarity("", "anything"), 0.0)
 
+    def test_cjk_title_variants_score_high(self):
+        for left, right in (
+            ("딥러닝 기반 한국어 감성 분석 연구", "딥러닝 기반 한국어 감성 분석 연구."),
+            ("딥러닝 기반 한국어 감성 분석", "딥러닝 기반 한국어 감성 분석 연구"),
+            ("深度学习在医学图像分析中的应用", "深度学习在医学图像分析中的应用研究"),
+            ("深層学習による画像認識", "深層学習による画像認識の研究"),
+        ):
+            with self.subTest(left=left):
+                self.assertGreaterEqual(server._title_similarity(left, right), 0.6)
+
+    def test_unrelated_cjk_titles_score_low(self):
+        for left, right in (
+            ("딥러닝 기반 한국어 감성 분석 연구", "기계 학습을 이용한 주가 예측 연구"),
+            ("BERT 기반 한국어 감성 분석", "BERT 모델의 의료 영상 진단"),
+            ("深度学习在医学图像分析中的应用", "基于机器学习的股票价格预测研究"),
+        ):
+            with self.subTest(left=left):
+                self.assertLess(server._title_similarity(left, right), 0.6)
+
 
 class TestPdfMatchesExpected(unittest.TestCase):
     @staticmethod
@@ -515,6 +534,31 @@ class TestPdfMatchesExpected(unittest.TestCase):
                 "of myodural bridge complex",
             )
         self.assertFalse(matched)
+
+    def test_line_wrapped_cjk_title_is_accepted(self):
+        for title, text in (
+            ("딥러닝 기반 한국어 감성 분석 연구", "딥러닝 기반 한국어\n감성 분석 연구\n홍길동"),
+            ("深度学习在医学图像分析中的应用", "深度学习在医学图像\n分析中的应用\n摘要"),
+            ("深層学習による画像認識の研究", "深層学習による\n画像認識の研究\n要旨"),
+        ):
+            with self.subTest(title=title):
+                reader = self._reader_with_text(text)
+                with patch("pypdf.PdfReader", return_value=reader):
+                    self.assertTrue(server._pdf_matches_expected(b"%PDF-1.7", title))
+
+    def test_cjk_pdf_on_a_related_topic_is_rejected(self):
+        for title, text in (
+            (
+                "딥러닝 기반 한국어 감성 분석 연구",
+                "기계 학습을 이용한 주가 예측 연구\n한국어 뉴스 분석을 기반으로 한다",
+            ),
+            ("BERT 기반 한국어 감성 분석", "BERT 모델의 의료 영상 진단"),
+            ("深度学习在医学图像分析中的应用", "基于深度学习的股票价格分析\n图像与医学"),
+        ):
+            with self.subTest(title=title):
+                reader = self._reader_with_text(text)
+                with patch("pypdf.PdfReader", return_value=reader):
+                    self.assertFalse(server._pdf_matches_expected(b"%PDF-1.7", title))
 
     def test_doi_match_accepts_line_wrapped_doi(self):
         reader = self._reader_with_text(

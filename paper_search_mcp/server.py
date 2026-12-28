@@ -393,12 +393,27 @@ def _normalize_text(value: str) -> str:
     return re.sub(r"\s+", " ", normalized).strip()
 
 
+# Han (with extensions), Hiragana, Katakana and Hangul syllables. These scripts
+# either omit spaces or build words from two or three characters, so whole-word
+# tokens with a minimum length do not work for them.
+_CJK_CHARS = "\u3005\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7a3\U00020000-\U0003ffff"
+_TITLE_TOKEN_PATTERN = re.compile(rf"(?P<cjk>[{_CJK_CHARS}]+)|[^\W_{_CJK_CHARS}]+")
+
+
 def _title_tokens(value: str) -> set[str]:
-    return {
-        token
-        for token in re.findall(r"[^\W_]+", _normalize_text(value), flags=re.UNICODE)
-        if len(token) >= 4 and token not in _TITLE_STOPWORDS
-    }
+    """Split a title into words of 4+ letters, and CJK runs into character bigrams."""
+    tokens: set[str] = set()
+    for match in _TITLE_TOKEN_PATTERN.finditer(_normalize_text(value)):
+        token = match.group()
+        if match.group("cjk"):
+            tokens.update(token[i : i + 2] for i in range(len(token) - 1))
+        elif len(token) >= 4 and token not in _TITLE_STOPWORDS:
+            tokens.add(token)
+    return tokens
+
+
+def _strip_non_alphanumeric(value: str) -> str:
+    return re.sub(r"[\W_]+", "", _normalize_text(value))
 
 
 def _normalize_doi(value: str) -> str:
@@ -467,6 +482,18 @@ def _pdf_matches_expected(
         text_alphanumeric = re.sub(r"[^a-z0-9]", "", normalized_text)
         if doi_alphanumeric and doi_alphanumeric in text_alphanumeric:
             return True
+
+    if re.search(f"[{_CJK_CHARS}]", _normalize_text(expected_title)):
+        # Bigrams are too common across pages of running text to identify a
+        # paper, so look for longer pieces of the title and ignore line wraps.
+        compact_title = _strip_non_alphanumeric(expected_title)
+        compact_text = _strip_non_alphanumeric(text)
+        size = min(4, len(compact_title))
+        pieces = {
+            compact_title[i : i + size] for i in range(len(compact_title) - size + 1)
+        }
+        found = sum(piece in compact_text for piece in pieces)
+        return found / len(pieces) >= 0.6
 
     expected_tokens = _title_tokens(expected_title)
     if not expected_tokens:

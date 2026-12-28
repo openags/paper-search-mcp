@@ -1071,6 +1071,117 @@ async def read_semantic_paper(paper_id: str, save_path: str = "./downloads") -> 
         return ""
 
 
+async def _semantic_bounded(method, *args, timeout_seconds: float = 30.0, **kwargs):
+    future = _SEARCH_EXECUTOR.submit(method, *args, timeout_seconds=timeout_seconds, **kwargs)
+    try:
+        return await asyncio.wait_for(asyncio.wrap_future(future), timeout_seconds)
+    except asyncio.TimeoutError as exc:
+        raise TimeoutError("Semantic Scholar lookup exceeded its time budget") from exc
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": True})
+async def get_semantic_paper(identifier: str, timeout_seconds: float = 30.0) -> Dict:
+    """Get rich Semantic Scholar metadata for a paper ID, DOI, or arXiv ID.
+
+    Includes venue, journal, TLDR summary, influential citation count, BibTeX,
+    and author details (author_id, affiliations, h_index) when available.
+    Ambiguous titles and arbitrary URLs are rejected. API failures raise an error.
+    """
+    from .academic_platforms.semantic_relations import validate_timeout
+    validate_timeout(timeout_seconds)
+    return await _semantic_bounded(
+        semantic_searcher.get_paper_metadata, identifier, timeout_seconds=timeout_seconds
+    )
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": True})
+async def get_semantic_citations(
+    identifier: str,
+    max_results: int = 10,
+    include_contexts: bool = False,
+    influential_only: bool = False,
+    max_pages: int = 5,
+    max_requests: int = 8,
+    timeout_seconds: float = 30.0,
+) -> Dict:
+    """Get one hop of Semantic Scholar papers citing a paper ID, DOI, or arXiv ID.
+
+    Supports optional in-text citation contexts, citation intents, and
+    influential-only filtering. Limits: 500 results, 5 pages, 8 HTTP requests,
+    60 seconds. API failures raise an error rather than returning empty success.
+    """
+    from .academic_platforms.semantic_relations import validate_relation_options
+    validate_relation_options(max_results, max_pages, max_requests, timeout_seconds)
+    return await _semantic_bounded(
+        semantic_searcher.get_citations,
+        identifier,
+        max_results=max_results,
+        include_contexts=include_contexts,
+        influential_only=influential_only,
+        max_pages=max_pages,
+        max_requests=max_requests,
+        timeout_seconds=timeout_seconds,
+    )
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": True})
+async def get_semantic_references(
+    identifier: str,
+    max_results: int = 10,
+    include_contexts: bool = False,
+    influential_only: bool = False,
+    max_pages: int = 5,
+    max_requests: int = 8,
+    timeout_seconds: float = 30.0,
+) -> Dict:
+    """Get one hop of Semantic Scholar papers referenced by a paper ID, DOI, or arXiv ID.
+
+    Same budgets, optional citation contexts/intents, influential-only filter,
+    and error contract as get_semantic_citations. No title guessing or multi-hop traversal.
+    """
+    from .academic_platforms.semantic_relations import validate_relation_options
+    validate_relation_options(max_results, max_pages, max_requests, timeout_seconds)
+    return await _semantic_bounded(
+        semantic_searcher.get_references,
+        identifier,
+        max_results=max_results,
+        include_contexts=include_contexts,
+        influential_only=influential_only,
+        max_pages=max_pages,
+        max_requests=max_requests,
+        timeout_seconds=timeout_seconds,
+    )
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": True})
+async def get_semantic_recommendations(
+    positive_identifiers: str,
+    negative_identifiers: str = "",
+    pool: str = "all-cs",
+    max_results: int = 10,
+    max_requests: int = 8,
+    timeout_seconds: float = 30.0,
+) -> Dict:
+    """Get Semantic Scholar paper recommendations from one or more seed paper IDs.
+
+    Pass a single ID or comma-separated IDs (up to 5) in positive_identifiers,
+    and optional comma-separated negative_identifiers (up to 5). Single-seed calls
+    use the ``pool`` parameter ('all-cs' or 'recent'); multi-seed or negative-seed
+    calls use the Recommendations POST endpoint. Limits: 500 results, 8 requests, 60s.
+    """
+    from .academic_platforms.semantic_relations import validate_recommendation_options
+    validate_recommendation_options(pool, max_results, max_requests, timeout_seconds)
+    return await _semantic_bounded(
+        semantic_searcher.get_recommendations,
+        positive_identifiers,
+        negative_identifiers=negative_identifiers,
+        pool=pool,
+        max_results=max_results,
+        max_requests=max_requests,
+        timeout_seconds=timeout_seconds,
+    )
+
+
 @mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": True})
 async def search_crossref(
     query: str,

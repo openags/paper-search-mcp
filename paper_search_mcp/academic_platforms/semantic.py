@@ -97,9 +97,14 @@ class SemanticSearcher(PaperSource):
         return ""
 
     def _parse_paper(self, item) -> Optional[Paper]:
-        """Parse single paper entry from Semantic Scholar HTML and optionally fetch detailed info"""
+        """Parse single paper entry from Semantic Scholar API response."""
         try:
-            authors = [author["name"] for author in item.get("authors", [])]
+            raw_authors = item.get("authors") or []
+            authors = [
+                author["name"]
+                for author in raw_authors
+                if isinstance(author, dict) and author.get("name")
+            ]
 
             # Parse the publication date
             published_date = self._parse_date(item.get("publicationDate", ""))
@@ -132,18 +137,61 @@ class SemanticSearcher(PaperSource):
             elif not isinstance(categories, list):
                 categories = [categories] if categories else []
 
+            extra = {}
+            pub_venue = item.get("publicationVenue")
+            journal_obj = item.get("journal")
+            venue = ""
+            if isinstance(pub_venue, dict) and pub_venue.get("name"):
+                venue = str(pub_venue["name"]).strip()
+            elif item.get("venue"):
+                venue = str(item["venue"]).strip()
+            elif isinstance(journal_obj, dict) and journal_obj.get("name"):
+                venue = str(journal_obj["name"]).strip()
+            if venue:
+                extra["venue"] = venue
+
+            if isinstance(journal_obj, dict) and journal_obj.get("name"):
+                journal_name = str(journal_obj["name"]).strip()
+                if journal_name:
+                    extra["journal"] = journal_name
+
+            tldr = item.get("tldr")
+            if isinstance(tldr, dict) and tldr.get("text"):
+                tldr_text = str(tldr["text"]).strip()
+                if tldr_text:
+                    extra["tldr"] = tldr_text
+
+            influential = item.get("influentialCitationCount")
+            if isinstance(influential, int) and not isinstance(influential, bool):
+                extra["influential_citation_count"] = influential
+
+            ref_count = item.get("referenceCount")
+            if isinstance(ref_count, int) and not isinstance(ref_count, bool):
+                extra["reference_count"] = ref_count
+
+            year_val = item.get("year")
+            if isinstance(year_val, int) and not isinstance(year_val, bool):
+                extra["year"] = year_val
+
+            citation_styles = item.get("citationStyles")
+            if isinstance(citation_styles, dict) and citation_styles.get("bibtex"):
+                bibtex = str(citation_styles["bibtex"]).strip()
+                if bibtex:
+                    extra["bibtex"] = bibtex
+
             return Paper(
                 paper_id=item["paperId"],
                 title=item["title"],
                 authors=authors,
-                abstract=item.get("abstract", ""),
-                url=item.get("url", ""),
+                abstract=item.get("abstract") or "",
+                url=item.get("url") or "",
                 pdf_url=pdf_url,
                 published_date=published_date,
                 source="semantic",
                 categories=categories,
                 doi=doi,
-                citations=item.get("citationCount", 0),
+                citations=item.get("citationCount") or 0,
+                extra=extra or None,
             )
 
         except Exception as e:
@@ -323,9 +371,15 @@ class SemanticSearcher(PaperSource):
                 "abstract",
                 "year",
                 "citationCount",
+                "influentialCitationCount",
+                "referenceCount",
                 "authors",
                 "url",
                 "publicationDate",
+                "venue",
+                "publicationVenue",
+                "journal",
+                "tldr",
                 "externalIds",
                 "fieldsOfStudy",
                 "openAccessPdf",
@@ -559,9 +613,16 @@ class SemanticSearcher(PaperSource):
                 "abstract",
                 "year",
                 "citationCount",
+                "influentialCitationCount",
+                "referenceCount",
                 "authors",
                 "url",
                 "publicationDate",
+                "venue",
+                "publicationVenue",
+                "journal",
+                "tldr",
+                "citationStyles",
                 "externalIds",
                 "fieldsOfStudy",
                 "openAccessPdf",
@@ -598,6 +659,92 @@ class SemanticSearcher(PaperSource):
         except Exception as e:
             logger.error(f"Error fetching paper details for {paper_id}: {e}")
             return None
+
+    def get_paper_metadata(
+        self,
+        identifier: str,
+        *,
+        timeout_seconds: float = 30.0,
+    ) -> dict:
+        """Fetch bounded rich metadata (venue, TLDR, influential citations, BibTeX, authors)."""
+        from .semantic_relations import paper_details
+
+        return paper_details(self, identifier, timeout_seconds=timeout_seconds)
+
+    def get_citations(
+        self,
+        identifier: str,
+        max_results: int = 10,
+        *,
+        include_contexts: bool = False,
+        influential_only: bool = False,
+        max_pages: int = 5,
+        max_requests: int = 8,
+        timeout_seconds: float = 30.0,
+    ) -> dict:
+        """Fetch one bounded hop of citing papers from Semantic Scholar."""
+        from .semantic_relations import related_papers
+
+        return related_papers(
+            self,
+            identifier,
+            "citations",
+            max_results=max_results,
+            include_contexts=include_contexts,
+            influential_only=influential_only,
+            max_pages=max_pages,
+            max_requests=max_requests,
+            timeout_seconds=timeout_seconds,
+        )
+
+    def get_references(
+        self,
+        identifier: str,
+        max_results: int = 10,
+        *,
+        include_contexts: bool = False,
+        influential_only: bool = False,
+        max_pages: int = 5,
+        max_requests: int = 8,
+        timeout_seconds: float = 30.0,
+    ) -> dict:
+        """Fetch one bounded hop of referenced papers from Semantic Scholar."""
+        from .semantic_relations import related_papers
+
+        return related_papers(
+            self,
+            identifier,
+            "references",
+            max_results=max_results,
+            include_contexts=include_contexts,
+            influential_only=influential_only,
+            max_pages=max_pages,
+            max_requests=max_requests,
+            timeout_seconds=timeout_seconds,
+        )
+
+    def get_recommendations(
+        self,
+        positive_identifiers: str,
+        *,
+        negative_identifiers: str = "",
+        pool: str = "all-cs",
+        max_results: int = 10,
+        max_requests: int = 8,
+        timeout_seconds: float = 30.0,
+    ) -> dict:
+        """Fetch bounded seed-based paper recommendations from Semantic Scholar."""
+        from .semantic_relations import recommended_papers
+
+        return recommended_papers(
+            self,
+            positive_identifiers,
+            negative_identifiers=negative_identifiers,
+            pool=pool,
+            max_results=max_results,
+            max_requests=max_requests,
+            timeout_seconds=timeout_seconds,
+        )
 
 
 if __name__ == "__main__":

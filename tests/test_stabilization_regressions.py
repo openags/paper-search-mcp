@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from paper_search_mcp.academic_platforms.arxiv import ArxivSearcher
+from paper_search_mcp.academic_platforms.dblp import DBLPSearcher
 from paper_search_mcp.academic_platforms.google_scholar import GoogleScholarSearcher
 from paper_search_mcp.academic_platforms.hal import HALSearcher
 from paper_search_mcp.academic_platforms.sci_hub import SciHubFetcher
@@ -38,6 +39,22 @@ def test_arxiv_uses_https_and_quotes_plain_multi_word_query():
         ArxivSearcher._build_search_query("au:Hinton AND ti:dropout")
         == "au:Hinton AND ti:dropout"
     )
+
+
+def test_dblp_search_preserves_distinct_record_keys():
+    keys = ["conf/nips/VaswaniSPUJGKP17", "journals/corr/VaswaniSPUJGKP17"]
+    hits = "".join(
+        f"<hit><info><title>Attention Is All You Need.</title><key>{key}</key>"
+        f"<url>https://dblp.org/rec/{key}</url></info></hit>"
+        for key in keys
+    )
+    response = Mock(status_code=200, content=f"<result><hits>{hits}</hits></result>".encode())
+    searcher = DBLPSearcher()
+    with patch.object(searcher.session, "get", return_value=response):
+        papers = searcher.search("Attention Is All You Need")
+
+    assert [paper.paper_id for paper in papers] == keys
+    assert [paper.extra["key"] for paper in papers] == keys
 
 
 def test_zenodo_metadata_matches_paper_contract():

@@ -248,9 +248,13 @@ class DBLPSearcher(PaperSource):
             volume_elem = info.find('volume')
             volume = volume_elem.text.strip() if volume_elem is not None and volume_elem.text else ""
 
-            # Extract URL (dblp key)
+            # Extract the namespaced record key and landing URL
+            dblp_key = (info.findtext('key') or info.get('key', '')).strip()
             url_elem = info.find('url')
             dblp_url = url_elem.text.strip() if url_elem is not None and url_elem.text else ""
+
+            if dblp_key and not dblp_url:
+                dblp_url = f"https://dblp.org/rec/{dblp_key}"
 
             # Extract DOI from ee elements (electronic edition)
             doi = ""
@@ -280,10 +284,9 @@ class DBLPSearcher(PaperSource):
                     pass
 
             # Construct paper ID (use dblp key if available, otherwise generate)
-            paper_id = ""
-            if dblp_url:
-                # Extract dblp key from URL: e.g., "rec/conf/sigmod/2023" from URL
-                paper_id = dblp_url.split('/')[-1] if '/' in dblp_url else dblp_url
+            paper_id = dblp_key
+            if not paper_id and dblp_url:
+                paper_id = dblp_url.split('/')[-1]
 
             if not paper_id:
                 # Generate ID from title and authors
@@ -313,7 +316,7 @@ class DBLPSearcher(PaperSource):
                     'pages': pages,
                     'volume': volume,
                     'type': info.get('type', 'article'),
-                    'key': info.get('key', ''),
+                    'key': dblp_key,
                 }
             )
 

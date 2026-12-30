@@ -1,10 +1,16 @@
 """Offline source-error regressions for Google Scholar issue #74."""
 
 import asyncio
+import hashlib
 import json
+import logging
+import traceback
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 import requests
@@ -15,6 +21,7 @@ from paper_search_mcp.academic_platforms.google_scholar import (
     GoogleScholarSearchError,
     GoogleScholarSearcher,
 )
+from paper_search_mcp.search_cache import search_key
 
 
 RESULT_HTML = """
@@ -408,3 +415,296 @@ def test_captcha_returned_after_deadline_still_starts_cooldown(searcher):
     with pytest.raises(GoogleScholarSearchError, match="cooling down"):
         searcher.search("second")
     assert searcher.session.get.call_count == 1
+
+
+# --- Optional SerpApi backend, tested against a loopback HTTP server ---
+
+# Raw, percent-encoded and form-encoded spellings all differ.
+SERPAPI_KEY = "k/e y+1"
+SERPAPI_KEY_FORMS = (SERPAPI_KEY, "k%2Fe%20y%2B1", "k%2Fe+y%2B1", "k/e%20y%2B1")
+SERPAPI_RESULT = {
+    "title": "Attention is all you need",
+    "result_id": "abc123",
+    "link": "https://doi.org/10.1000/attention",
+    "snippet": "We propose a new architecture.",
+    "publication_info": {
+        "summary": "A Vaswani, JP Smith-Jones… - Advances in neural systems, 2017 - example.org",
+        "authors": [{"name": "A Vaswani"}],
+    },
+    "resources": [
+        {"title": "example.org", "file_format": "HTML", "link": "https://example.org/html"},
+        {"title": "example.org", "file_format": "PDF", "link": "https://example.org/paper.pdf"},
+    ],
+    "inline_links": {"cited_by": {"total": 1234}},
+}
+SERPAPI_SUCCESS = {"search_metadata": {"status": "Success"}}
+SERPAPI_EMPTY = {
+    **SERPAPI_SUCCESS,
+    "search_information": {"organic_results_state": "Fully empty"},
+    "error": "Google hasn't returned any results for this query.",
+}
+
+
+def serpapi_page(count, has_next=False):
+    pagination = {"next": "https://serpapi.com/search.json?start=20"} if has_next else {}
+    return {
+        **SERPAPI_SUCCESS,
+        "organic_results": [SERPAPI_RESULT] * count,
+        "serpapi_pagination": pagination,
+    }
+
+
+@pytest.fixture
+def serpapi_server():
+    """Replies are (status, body, headers); the last one repeats."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            url = urlsplit(self.path)
+            httpd.requests.append((url.path, dict(parse_qsl(url.query))))
+            status, body, headers = (
+                httpd.replies.pop(0) if len(httpd.replies) > 1 else httpd.replies[0]
+            )
+            payload = (body if isinstance(body, str) else json.dumps(body)).encode()
+            self.send_response(status)
+            for name, value in headers.items():
+                self.send_header(name, value)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *args):
+            pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    httpd.requests = []
+    httpd.reply = lambda *bodies: setattr(httpd, "replies", [(200, b, {}) for b in bodies])
+    thread = Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    yield httpd
+    httpd.shutdown()
+    httpd.server_close()
+    thread.join()
+
+
+@pytest.fixture
+def serpapi_env(monkeypatch):
+    """No SerpApi configuration, whatever the developer's shell or .env file has."""
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    for name in ("SERPAPI_API_KEY", "GOOGLE_SCHOLAR_BACKEND"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.setenv(f"PAPER_SEARCH_MCP_{name}", "")
+    return monkeypatch
+
+
+@pytest.fixture
+def serpapi_searcher(serpapi_server, serpapi_env):
+    serpapi_env.setenv("PAPER_SEARCH_MCP_SERPAPI_API_KEY", SERPAPI_KEY)
+    searcher = GoogleScholarSearcher()
+    searcher.SERPAPI_URL = f"http://127.0.0.1:{serpapi_server.server_port}/search.json"
+    searcher.session.get = Mock(side_effect=AssertionError("Scholar was contacted directly"))
+    return searcher
+
+
+def assert_serpapi_key_not_disclosed(error, caplog):
+    text = "".join(traceback.format_exception(type(error), error, error.__traceback__))
+    chain, seen = [error], []
+    while chain:
+        current = chain.pop()
+        if current is not None and current not in seen:
+            seen.append(current)
+            text += repr(current)
+            chain += [current.__cause__, current.__context__]
+    text += caplog.text
+    assert not [form for form in SERPAPI_KEY_FORMS if form in text]
+
+
+@pytest.mark.parametrize("env,expected_key", [
+    ({}, ""),
+    ({"SERPAPI_API_KEY": "shared"}, ""),
+    ({"PAPER_SEARCH_MCP_SERPAPI_API_KEY": "own"}, "own"),
+    ({"PAPER_SEARCH_MCP_GOOGLE_SCHOLAR_BACKEND": "serpapi", "SERPAPI_API_KEY": "shared"}, "shared"),
+    ({"PAPER_SEARCH_MCP_GOOGLE_SCHOLAR_BACKEND": "serpapi", "SERPAPI_API_KEY": "shared",
+      "PAPER_SEARCH_MCP_SERPAPI_API_KEY": "own"}, "own"),
+])
+def test_serpapi_needs_a_prefixed_key_or_explicit_backend(serpapi_env, env, expected_key):
+    for name, value in env.items():
+        serpapi_env.setenv(name, value)
+    assert GoogleScholarSearcher().serpapi_api_key == expected_key
+
+
+def test_shared_serpapi_key_alone_keeps_the_scholar_connector(serpapi_env):
+    serpapi_env.setenv("SERPAPI_API_KEY", "shared")
+    serpapi_env.setattr(requests, "get", Mock(side_effect=AssertionError("SerpApi was contacted")))
+    serpapi_env.setattr(GoogleScholarSearcher, "_sleep_with_deadline", lambda *args: True)
+    searcher = GoogleScholarSearcher()
+    searcher.session.get = Mock(return_value=response())
+
+    assert searcher.search("test") == []
+    assert searcher.session.get.call_args.args == (searcher.SCHOLAR_URL,)
+    with pytest.raises(GoogleScholarSearchError, match="year filter requires the SerpApi backend"):
+        searcher.search("test", year="2019")
+
+
+def test_serpapi_backend_without_a_key_is_an_error(serpapi_env):
+    serpapi_env.setenv("PAPER_SEARCH_MCP_GOOGLE_SCHOLAR_BACKEND", "serpapi")
+    searcher = GoogleScholarSearcher()
+    searcher.session.get = Mock(side_effect=AssertionError("Scholar was contacted directly"))
+    with pytest.raises(GoogleScholarSearchError, match="needs an API key"):
+        searcher.search("test")
+
+
+def test_serpapi_results_map_to_papers(serpapi_server, serpapi_searcher):
+    serpapi_server.reply(serpapi_page(1))
+
+    [paper] = serpapi_searcher.search("attention", max_results=5)
+
+    assert serpapi_server.requests == [("/search.json", {
+        "engine": "google_scholar", "q": "attention", "hl": "en",
+        "num": "5", "start": "0", "api_key": SERPAPI_KEY,
+    })]
+    assert paper.paper_id == "gs_abc123"
+    assert paper.authors == ["A Vaswani", "JP Smith-Jones"]
+    assert paper.abstract == "We propose a new architecture."
+    assert paper.published_date.year == 2017
+    assert paper.doi == "10.1000/attention"
+    assert paper.pdf_url == "https://example.org/paper.pdf"
+    assert paper.citations == 1234
+    assert paper.source == "google_scholar"
+    assert paper.extra == {"provider": "serpapi"}
+
+
+def test_serpapi_sparse_citations_get_distinct_repeatable_ids(serpapi_server, serpapi_searcher):
+    serpapi_server.reply({**SERPAPI_SUCCESS, "organic_results": [
+        {"title": "Cited only"},
+        {"title": "Cited only", "publication_info": {"summary": "A Author - 1999"}},
+        {"title": "Linked", "link": "https://example.org/a"},
+    ]})
+
+    first = serpapi_searcher.search("test")
+    again = serpapi_searcher.search("test")
+
+    assert (first[0].url, first[0].pdf_url, first[0].authors) == ("", "", [])
+    assert (first[0].citations, first[0].published_date) == (0, None)
+    ids = [paper.paper_id for paper in first]
+    assert len(set(ids)) == 3
+    assert ids == [paper.paper_id for paper in again]
+    # Known digest: the id must survive a process restart, unlike hash().
+    assert ids[2] == "gs_" + hashlib.sha256(b"https://example.org/a").hexdigest()[:12]
+
+
+def test_serpapi_pages_until_limit_and_stops_without_next_page(serpapi_server, serpapi_searcher):
+    serpapi_server.reply(serpapi_page(20, has_next=True), serpapi_page(20, has_next=True))
+    assert len(serpapi_searcher.search("test", max_results=25)) == 25
+    assert [params["start"] for _, params in serpapi_server.requests] == ["0", "20"]
+
+    serpapi_server.requests.clear()
+    serpapi_server.reply(serpapi_page(7))
+    assert len(serpapi_searcher.search("test", max_results=50)) == 7
+    assert len(serpapi_server.requests) == 1
+
+
+@pytest.mark.parametrize("year,expected", [
+    ("2019", {"as_ylo": "2019", "as_yhi": "2019"}),
+    ("2016-2020", {"as_ylo": "2016", "as_yhi": "2020"}),
+    ("2010-", {"as_ylo": "2010"}),
+    ("-2015", {"as_yhi": "2015"}),
+])
+def test_mcp_scholar_tool_sends_year_bounds_to_serpapi(
+    serpapi_server, serpapi_searcher, monkeypatch, year, expected
+):
+    monkeypatch.setattr(server, "google_scholar_searcher", serpapi_searcher)
+    serpapi_server.reply(serpapi_page(1))
+
+    [paper] = asyncio.run(server.search_google_scholar("test", 1, year=year))
+
+    assert paper["citations"] == 1234
+    params = serpapi_server.requests[0][1]
+    assert {k: v for k, v in params.items() if k.startswith("as_")} == expected
+
+
+@pytest.mark.parametrize("year", ["-", "19", "2019-20", "last year"])
+def test_serpapi_invalid_year_is_rejected_without_a_request(serpapi_server, serpapi_searcher, year):
+    with pytest.raises(ValueError, match="year must look like"):
+        serpapi_searcher.search("test", year=year)
+    assert serpapi_server.requests == []
+
+
+def test_serpapi_no_hits_is_an_empty_result(serpapi_server, serpapi_searcher):
+    serpapi_server.reply(SERPAPI_EMPTY)
+    assert serpapi_searcher.search("no such paper") == []
+
+    serpapi_server.reply(serpapi_page(20, has_next=True), SERPAPI_EMPTY)
+    assert len(serpapi_searcher.search("test", max_results=40)) == 20
+
+
+@pytest.mark.parametrize("status,body,message", [
+    (200, {**SERPAPI_SUCCESS, "error": "Unsupported value"}, "Unsupported value"),
+    (200, {**SERPAPI_EMPTY, "error": "Backend unavailable"}, "Backend unavailable"),
+    (200, {"search_metadata": {"status": "Error"}, "organic_results": []}, "HTTP 200"),
+    (200, {**SERPAPI_EMPTY, "search_metadata": {"status": "Error"}}, "HTTP 200"),
+    (200, SERPAPI_SUCCESS, "unexpected response"),
+    (200, "<html>", "unexpected response"),
+    (401, {"error": "Invalid API key: " + " ".join(SERPAPI_KEY_FORMS)}, "Invalid API key"),
+    (429, {"error": "Your account has run out of searches."}, "run out of searches"),
+])
+def test_serpapi_failures_are_source_errors_without_the_key(
+    serpapi_server, serpapi_searcher, caplog, status, body, message
+):
+    caplog.set_level(logging.DEBUG)
+    serpapi_server.replies = [(status, body, {})]
+
+    with pytest.raises(GoogleScholarSearchError, match=message) as caught:
+        serpapi_searcher.search("test")
+
+    assert len(serpapi_server.requests) == 1
+    assert "api_key=[redacted]" in caplog.text
+    assert_serpapi_key_not_disclosed(caught.value, caplog)
+
+
+def test_serpapi_log_redaction_leaves_other_requests_alone(
+    serpapi_server, serpapi_searcher, caplog
+):
+    caplog.set_level(logging.DEBUG)
+    serpapi_server.reply(serpapi_page(1))
+    serpapi_searcher.search("test")
+    caplog.clear()
+
+    requests.get(serpapi_searcher.SERPAPI_URL, params={"api_key": "other"}, timeout=5)
+
+    assert "api_key=other" in caplog.text
+
+
+def test_serpapi_failure_on_later_page_is_not_a_partial_success(serpapi_server, serpapi_searcher):
+    serpapi_server.reply(
+        serpapi_page(20, has_next=True), {**SERPAPI_SUCCESS, "error": "Search failed"}
+    )
+    with pytest.raises(GoogleScholarSearchError, match="Search failed"):
+        serpapi_searcher.search("test", max_results=40)
+
+
+def test_serpapi_redirect_is_not_followed(serpapi_server, serpapi_searcher):
+    serpapi_server.replies = [(302, "", {"Location": "/elsewhere"})]
+    with pytest.raises(GoogleScholarSearchError, match="HTTP 302"):
+        serpapi_searcher.search("test")
+    assert [path for path, _ in serpapi_server.requests] == ["/search.json"]
+
+
+def test_serpapi_connection_failure_does_not_disclose_the_key(serpapi_searcher, caplog):
+    caplog.set_level(logging.DEBUG)
+    # The real requests exception for a refused connection quotes the full URL.
+    serpapi_searcher.SERPAPI_URL = "http://127.0.0.1:1/search.json"
+    with pytest.raises(GoogleScholarSearchError, match="request failed") as caught:
+        serpapi_searcher.search("test")
+    assert_serpapi_key_not_disclosed(caught.value, caplog)
+
+
+def test_serpapi_timeout_does_not_disclose_the_key(serpapi_searcher, monkeypatch, caplog):
+    monkeypatch.setattr(requests, "get", Mock(side_effect=requests.Timeout(SERPAPI_KEY)))
+    with pytest.raises(GoogleScholarSearchError, match="timed out") as caught:
+        serpapi_searcher.search("test", timeout_seconds=5)
+    assert_serpapi_key_not_disclosed(caught.value, caplog)
+
+
+def test_serpapi_searches_bypass_the_result_cache(serpapi_searcher):
+    assert search_key(serpapi_searcher, "test", 10, {}) is None

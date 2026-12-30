@@ -813,15 +813,20 @@ async def search_medrxiv(query: str, max_results: int = 10) -> List[Dict]:
 
 
 @mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": True})
-async def search_google_scholar(query: str, max_results: int = 10) -> List[Dict]:
+async def search_google_scholar(
+    query: str, max_results: int = 10, year: str = ""
+) -> List[Dict]:
     """Search academic papers from Google Scholar.
 
     Args:
         query: Search query string (e.g., 'machine learning').
         max_results: Maximum number of papers to return (default: 10).
+        year: Optional year filter (e.g., '2019', '2016-2020', '2010-', '-2015').
+            Requires the SerpApi backend (PAPER_SEARCH_MCP_SERPAPI_API_KEY).
     Returns:
         List of paper metadata in dictionary format.
     """
+    kwargs = {"year": year} if year else {}
     try:
         papers = await _run_search_with_timeout(
             "google_scholar",
@@ -830,6 +835,7 @@ async def search_google_scholar(query: str, max_results: int = 10) -> List[Dict]
                 query,
                 max_results,
                 timeout_seconds=GOOGLE_SCHOLAR_TOOL_TIMEOUT_SECONDS - 1.0,
+                **kwargs,
             ),
             timeout_seconds=GOOGLE_SCHOLAR_TOOL_TIMEOUT_SECONDS,
         )

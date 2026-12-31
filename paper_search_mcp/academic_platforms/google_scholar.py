@@ -1,8 +1,12 @@
 from typing import List, Optional
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from threading import Lock
+from urllib.parse import quote, quote_plus
+import hashlib
 import math
+import os
 import requests
 from bs4 import BeautifulSoup
 import time
@@ -10,11 +14,25 @@ import random
 import re
 from ..paper import Paper
 from ..utils import extract_doi
-from ..config import get_env
+from ..config import ENV_PREFIX, get_env
 from .base import PaperSource
 import logging
 
 logger = logging.getLogger(__name__)
+
+
+_in_serpapi_request: ContextVar[bool] = ContextVar("in_serpapi_request", default=False)
+
+
+def _redact_serpapi_log(record: logging.LogRecord) -> bool:
+    """urllib3 logs request paths at DEBUG; SerpApi takes its key in the query.
+
+    Inert outside a SerpApi request, so other connectors' logs are unaffected.
+    """
+    if _in_serpapi_request.get():
+        record.msg = re.sub(r'api_key=[^&\s"]+', "api_key=[redacted]", record.getMessage())
+        record.args = None
+    return True
 
 
 class GoogleScholarSearchError(RuntimeError):
@@ -25,6 +43,8 @@ class GoogleScholarSearcher(PaperSource):
     """Custom implementation of Google Scholar paper search"""
     
     SCHOLAR_URL = "https://scholar.google.com/scholar"
+    SERPAPI_URL = "https://serpapi.com/search.json"
+    SERPAPI_PAGE_SIZE = 20
     CONSENT_COOKIE_VALUE = "YES+"
     COOLDOWN_SECONDS = 60.0
     MAX_COOLDOWN_SECONDS = 900.0
@@ -43,6 +63,16 @@ class GoogleScholarSearcher(PaperSource):
         self.max_retries = max(1, max_retries)
         self.retry_delay = max(0.5, retry_delay)
         self.proxy_url = (proxy_url or get_env("GOOGLE_SCHOLAR_PROXY_URL", "")).strip()
+        # An unprefixed SERPAPI_API_KEY may be there for another tool, so using
+        # it (and its quota) takes an explicit backend choice.
+        self.serpapi_selected = (
+            get_env("GOOGLE_SCHOLAR_BACKEND", "").strip().lower() == "serpapi"
+        )
+        self.serpapi_api_key = os.getenv(f"{ENV_PREFIX}SERPAPI_API_KEY", "").strip()
+        if self.serpapi_selected and not self.serpapi_api_key:
+            self.serpapi_api_key = os.getenv("SERPAPI_API_KEY", "").strip()
+        if self.serpapi_api_key:
+            logging.getLogger("urllib3.connectionpool").addFilter(_redact_serpapi_log)
         # A shared requests.Session and its backoff state are not thread-safe.
         self._search_lock = Lock()
         self._cooldown_until = 0.0
@@ -205,14 +235,151 @@ class GoogleScholarSearcher(PaperSource):
             logger.warning(f"Failed to parse paper: {e}")
             return None
 
+    @staticmethod
+    def _year_bounds(year: Optional[str]) -> dict:
+        """Translate '2019', '2016-2020', '2010-' or '-2015' to Scholar parameters."""
+        if not year:
+            return {}
+        match = re.fullmatch(r"(\d{4})|(\d{4})?-(\d{4})?", year.strip())
+        single, low, high = match.groups() if match else (None, None, None)
+        bounds = {"as_ylo": single or low, "as_yhi": single or high}
+        bounds = {name: value for name, value in bounds.items() if value}
+        if not bounds:
+            raise ValueError("year must look like '2019', '2016-2020', '2010-' or '-2015'")
+        return bounds
+
+    def _redact_serpapi_key(self, text: str) -> str:
+        key = self.serpapi_api_key
+        for form in (quote(key, safe=""), quote_plus(key), quote(key), key):
+            text = text.replace(form, "[redacted]")
+        return text
+
+    def _request_serpapi(self, params: dict, deadline: Optional[float]) -> dict:
+        timeout = self._remaining_timeout(deadline, 30.0)
+        response = None
+        failure = "timed out"
+        if timeout is not None:
+            token = _in_serpapi_request.set(True)
+            try:
+                response = requests.get(
+                    self.SERPAPI_URL,
+                    params={**params, "api_key": self.serpapi_api_key},
+                    timeout=timeout,
+                    allow_redirects=False,
+                )
+            except requests.Timeout:
+                pass
+            except requests.RequestException:
+                failure = "failed"
+            finally:
+                _in_serpapi_request.reset(token)
+        # Raised outside the handlers: request exceptions quote the URL, and
+        # even `from None` would keep them reachable through __context__.
+        if response is None:
+            raise GoogleScholarSearchError(f"SerpApi request {failure}. {self.FALLBACK_HINT}")
+
+        try:
+            data = response.json()
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            data = {}
+        error = str(data.get("error") or "")
+        status = (data.get("search_metadata") or {}).get("status")
+        state = (data.get("search_information") or {}).get("organic_results_state")
+        if response.status_code == 200:
+            # No hits is HTTP 200 with an "error" string, like a failed search.
+            if (
+                status == "Success"
+                and state == "Fully empty"
+                and "hasn't returned any results" in error
+            ):
+                return {}
+            if (
+                status != "Error"
+                and not error
+                and isinstance(data.get("organic_results"), list)
+            ):
+                return data
+        detail = self._redact_serpapi_key(error or "unexpected response")
+        raise GoogleScholarSearchError(
+            f"SerpApi search failed (HTTP {response.status_code}): {detail} {self.FALLBACK_HINT}"
+        )
+
+    def _parse_serpapi_result(self, item: dict) -> Paper:
+        title = item.get("title") or ""
+        url = item.get("link") or ""
+        snippet = item.get("snippet") or ""
+        summary = (item.get("publication_info") or {}).get("summary") or ""
+        # publication_info.authors only lists authors with a Scholar profile;
+        # the byline ("A Author, B Author… - Venue, 2024 - host") names more.
+        byline = re.split(r"\s+-\s+", summary)[0]
+        authors = [name.strip(" \xa0…") for name in byline.split(",")]
+        authors = [name for name in authors if name and not name.isdigit()]
+        year = self._extract_year(summary)
+        result_id = item.get("result_id")
+        if not result_id:
+            identity = url or f"{title}|{', '.join(authors)}|{year}"
+            result_id = hashlib.sha256(identity.encode()).hexdigest()[:12]
+        cited_by = (item.get("inline_links") or {}).get("cited_by") or {}
+        return Paper(
+            paper_id=f"gs_{result_id}",
+            title=title,
+            authors=authors,
+            abstract=snippet,
+            url=url,
+            pdf_url=next(
+                (
+                    resource.get("link") or ""
+                    for resource in item.get("resources") or []
+                    if resource.get("file_format") == "PDF"
+                ),
+                "",
+            ),
+            published_date=datetime(year, 1, 1) if year else None,
+            source="google_scholar",
+            doi=(
+                extract_doi(url)
+                or extract_doi(title)
+                or extract_doi(summary)
+                or extract_doi(snippet)
+            ),
+            citations=cited_by.get("total") or 0,
+            extra={"provider": "serpapi"},
+        )
+
+    def _search_serpapi(
+        self, query: str, max_results: int, deadline: Optional[float], year: Optional[str]
+    ) -> List[Paper]:
+        page_size = min(self.SERPAPI_PAGE_SIZE, max_results)
+        params = {
+            "engine": "google_scholar",
+            "q": query,
+            "hl": "en",
+            "num": page_size,
+            **self._year_bounds(year),
+        }
+        papers: List[Paper] = []
+        for start in range(0, max_results, page_size):
+            data = self._request_serpapi({**params, "start": start}, deadline)
+            papers.extend(map(self._parse_serpapi_result, data.get("organic_results", [])))
+            if not (data.get("serpapi_pagination") or {}).get("next"):
+                break
+        return papers[:max_results]
+
     def search(
         self,
         query: str,
         max_results: int = 10,
         timeout_seconds: Optional[float] = None,
+        year: Optional[str] = None,
     ) -> List[Paper]:
         """
         Search Google Scholar with custom parameters
+
+        With the SerpApi backend configured, results come from its Google
+        Scholar engine instead of a direct request to Scholar. The year filter
+        ('2019', '2016-2020', '2010-', '-2015') is available only in that mode.
 
         Raises:
             GoogleScholarSearchError: HTTP/network failure, CAPTCHA, or a
@@ -224,6 +391,18 @@ class GoogleScholarSearcher(PaperSource):
         deadline = (
             time.monotonic() + timeout_seconds if timeout_seconds is not None else None
         )
+        if self.serpapi_api_key:
+            return self._search_serpapi(query, max_results, deadline, year)
+        if self.serpapi_selected:
+            raise GoogleScholarSearchError(
+                "PAPER_SEARCH_MCP_GOOGLE_SCHOLAR_BACKEND=serpapi needs an API key; "
+                "set PAPER_SEARCH_MCP_SERPAPI_API_KEY or SERPAPI_API_KEY."
+            )
+        if year:
+            raise GoogleScholarSearchError(
+                "The Google Scholar year filter requires the SerpApi backend; "
+                "set PAPER_SEARCH_MCP_SERPAPI_API_KEY."
+            )
         remaining = self._remaining_timeout(deadline, 30.0)
         if not self._search_lock.acquire(timeout=remaining if remaining is not None else 0):
             raise GoogleScholarSearchError(

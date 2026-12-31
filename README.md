@@ -99,7 +99,7 @@ This matrix reflects **verified live-integration results** from functional and e
 | PubMed | ✅ | ❌ | ⚠️ info-only | Open API; reliable |
 | bioRxiv | ✅ | ✅ | ✅ | Open API; reliable |
 | medRxiv | ✅ | ✅ | ✅ | Open API; reliable |
-| Google Scholar | ⚠️ | ❌ | ❌ | Upstream bot-detection/rate limits can prevent search; reported as source errors |
+| Google Scholar | ⚠️ | ❌ | ❌ | Upstream bot-detection/rate limits can prevent search; reported as source errors. An optional SerpApi key replaces direct requests |
 | IACR | ✅ | ✅ | ✅ | Open API; reliable |
 | Semantic Scholar | ✅ | ✅ (OA) | ✅ (OA) | Works without key (rate-limited); key improves limits; key rejection (403) retried automatically without key |
 | Crossref | ✅ | ❌ | ⚠️ info-only | Open API; reliable |
@@ -137,6 +137,8 @@ All keys are **optional** unless noted. Configure them in `~/.config/paper-searc
 | `PAPER_SEARCH_MCP_OPENALEX_API_KEY` | OpenAlex | Optional | Free at [openalex.org/settings/api](https://openalex.org/settings/api); increases the keyless daily budget 10x |
 | `PAPER_SEARCH_MCP_OPENALEX_EMAIL` | OpenAlex | Optional | Contact email used in the OpenAlex `User-Agent` |
 | `PAPER_SEARCH_MCP_GOOGLE_SCHOLAR_PROXY_URL` | Google Scholar | Optional | Your HTTP/HTTPS proxy URL; does not guarantee access or remove provider limits |
+| `PAPER_SEARCH_MCP_SERPAPI_API_KEY` | Google Scholar | Optional | From [serpapi.com](https://serpapi.com/manage-api-key); sends Google Scholar searches to SerpApi instead of scholar.google.com |
+| `PAPER_SEARCH_MCP_GOOGLE_SCHOLAR_BACKEND` | Google Scholar | Optional | Set to `serpapi` to use an unprefixed `SERPAPI_API_KEY`; that key alone is ignored |
 | `PAPER_SEARCH_MCP_DOAJ_API_KEY` | DOAJ | Optional | Free at [doaj.org](https://doaj.org/apply-for-api-key/) — raises hourly rate limit |
 | `PAPER_SEARCH_MCP_ZENODO_ACCESS_TOKEN` | Zenodo | Optional | Free at [zenodo.org](https://zenodo.org/account/settings/applications/) — required for private records |
 | `PAPER_SEARCH_MCP_IEEE_API_KEY` | IEEE Xplore | **Required to activate** | Free at [developer.ieee.org](https://developer.ieee.org/) |
@@ -151,7 +153,7 @@ Some search failures are caused by external provider instability, not by bugs in
 
 | Source | Symptom | Cause | Workaround |
 |---|---|---|---|
-| Google Scholar | Source error for HTTP/network failures, CAPTCHA, or persistent consent pages | Upstream rate limits, access checks, or connectivity | Reduce request frequency or use another public source; CAPTCHA is not solved automatically |
+| Google Scholar | Source error for HTTP/network failures, CAPTCHA, or persistent consent pages | Upstream rate limits, access checks, or connectivity | Reduce request frequency, use another public source, or set `PAPER_SEARCH_MCP_SERPAPI_API_KEY`; CAPTCHA is not solved automatically |
 | Semantic Scholar | 429 rate-limited responses | Anonymous access rate limit | Set `PAPER_SEARCH_MCP_SEMANTIC_SCHOLAR_API_KEY`; if key is rejected (403) connector automatically retries without key |
 | OpenAlex | 403/429 or daily quota errors | Anonymous access daily limit | Set `PAPER_SEARCH_MCP_OPENALEX_API_KEY` |
 | CORE | 500 / timeout errors | Unauthenticated rate limiting | Set `PAPER_SEARCH_MCP_CORE_API_KEY` (free); connector retries with exponential backoff and falls back to key-less on 401/403 |
@@ -179,6 +181,20 @@ earlier than the provider requested. Delays above 30 seconds are carried across
 calls without sleeping in a worker. Concurrent calls share the same paced session. The connector does not rotate
 identity between requests or solve CAPTCHAs. Cooldown state is process-local,
 not a guarantee of an upstream quota or recovery after that interval.
+
+Google Scholar searches go to SerpApi's Google Scholar API when either
+`PAPER_SEARCH_MCP_SERPAPI_API_KEY` is set, or
+`PAPER_SEARCH_MCP_GOOGLE_SCHOLAR_BACKEND=serpapi` is set together with an
+unprefixed `SERPAPI_API_KEY`. The direct connector, its proxy setting and its
+cooldown are then not used. An unprefixed key on its own is ignored, so a key
+exported for another tool does not spend quota here.
+
+Results from SerpApi keep the `google_scholar` source label, carry
+`provider: serpapi` in `extra`, and add citation counts and PDF links where
+Scholar lists them. `search_google_scholar` then also accepts a `year` filter
+(`2019`, `2016-2020`, `2010-`, `-2015`). Each page of up to 20 results uses one
+search from your SerpApi quota, including when `sources="all"` selects Google
+Scholar.
 
 For a survey, select alternative sources explicitly, for example MCP
 `search_papers(query, sources="google_scholar,openalex,semantic,crossref")` or CLI
@@ -712,7 +728,7 @@ PAPER_SEARCH_MCP_IEEE_API_KEY=
 
 To use a custom path: `export PAPER_SEARCH_MCP_ENV_FILE=/absolute/path/to/.env`
 
-> Legacy variable names without the `PAPER_SEARCH_MCP_` prefix (e.g. `CORE_API_KEY`, `UNPAYWALL_EMAIL`) are still supported for backward compatibility.
+> Legacy variable names without the `PAPER_SEARCH_MCP_` prefix (e.g. `CORE_API_KEY`, `UNPAYWALL_EMAIL`) are still supported for backward compatibility. `SERPAPI_API_KEY` is the exception: it needs `PAPER_SEARCH_MCP_GOOGLE_SCHOLAR_BACKEND=serpapi`.
 
 ---
 

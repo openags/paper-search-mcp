@@ -162,6 +162,33 @@ def test_iacr_search_uses_bounded_request_timeout():
     assert searcher.session.get.call_args.kwargs["timeout"] == 30
 
 
+def test_iacr_download_uses_bounded_request_timeout():
+    searcher = IACRSearcher()
+    response = Mock(status_code=503)
+    searcher.session.get = Mock(return_value=response)
+
+    assert searcher.download_pdf("2025/1", "unused") == "Failed to download PDF: HTTP 503"
+    assert searcher.session.get.call_args.kwargs["timeout"] == 30
+
+
+def test_download_iacr_keeps_event_loop_responsive_while_pdf_is_downloading(monkeypatch):
+    release = Event()
+
+    def download(paper_id, save_path):
+        assert release.wait(0.5), "download_iacr blocked the event loop while downloading"
+        return f"{save_path}/iacr_{paper_id.replace('/', '_')}.pdf"
+
+    monkeypatch.setattr(server.iacr_searcher, "download_pdf", download)
+
+    async def main():
+        task = asyncio.create_task(server.download_iacr("2025/1", "./downloads"))
+        await asyncio.sleep(0.01)
+        release.set()
+        return await asyncio.wait_for(task, 2)
+
+    assert asyncio.run(main()) == "./downloads/iacr_2025_1.pdf"
+
+
 # Offline CLI process deadlines must bound interpreter exit, not just coroutine return.
 # Deliberately blocking workers below make no HTTP calls.
 _CLI_WORKER = r'''

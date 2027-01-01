@@ -211,7 +211,10 @@ class IACRSearcher(PaperSource):
         try:
             pdf_url = f"{self.IACR_BASE_URL}/{paper_id}.pdf"
 
-            response = self.session.get(pdf_url)
+            response = self.session.get(
+                pdf_url,
+                timeout=self.REQUEST_TIMEOUT_SECONDS,
+            )
 
             if response.status_code == 200:
                 filename = f"{save_path}/iacr_{paper_id.replace('/', '_')}.pdf"
